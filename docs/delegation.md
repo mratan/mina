@@ -64,7 +64,12 @@ loaded and gives each tool name to the first extension that registers it. To pre
 - A sandboxed Mina, `--fast` and `--lean` do not load other extensions. Mina's subagents are on.
 - `--full --nosandbox` loads your Pi packages and the project's packages. If your settings or the project's
   `.pi/settings.json` load `pi-subagents`, or `~/.pi/agent/extensions/pi-subagents` exists, Mina's subagents are off. The
-  startup message says so. With an explicit `--subagents sandbox` or `host`, Mina does not start.
+  startup message says so.
+- With an explicit `--subagents sandbox` or `host` in that case, Mina's subagents are on and `pi-subagents` does not load.
+  Pi 1.3 cannot leave out one package for one launch, so this launch loads no extension from your Pi or project settings,
+  as a sandboxed Mina does (`--no-extensions`). Mina loads its own copies of the packages that it has, and it loads Pi's
+  built-in extensions (`codemode`, `mcp`, `tool-search`, `llama.cpp`) that your settings do not turn off. The startup
+  message and `--mina-dry-run` name each extension that is not loaded. Skills and prompt templates of the settings still load.
 
 The subagents of `pi-subagents` are not Mina's. Mina does not sandbox them and does not record their receipts.
 For other extensions that register an `Agent` tool, Pi shows a conflict diagnostic at startup, and Mina's tool is used.

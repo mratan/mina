@@ -148,10 +148,10 @@ test('host mode: children run Pi\'s native tools with the operator\'s permission
 const SCALE = Math.max(1, Number(process.env.MINA_TEST_TIMEOUT_SCALE) || 1);
 // A Pi session through bin/mina.mjs, in JSON mode, on a scripted model. The parent starts one foreground child that runs
 // `command`; the parent and the child share the response queue. `wrap` puts the launcher in an outer command.
-function mina(args, { command = 'true', wrap = [], dryRun = false } = {}) {
+function mina(args, { command = 'true', wrap = [], dryRun = false, settings = () => ({}) } = {}) {
   const root = tmp('control'), cwd = tmp('cli-project'), agent = join(root, 'agent');
   mkdirSync(agent);
-  writeFileSync(join(agent, 'settings.json'), '{}');
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify(settings(root)));
   const plugin = join(root, 'provider.mjs');
   writeFileSync(plugin, `import { fauxProvider, fauxAssistantMessage, fauxToolCall } from ${JSON.stringify(pathToFileURL(join(REPO, 'node_modules/@earendil-works/pi-ai/dist/index.js')).href)};
 export default function(pi) {
@@ -199,6 +199,34 @@ test('real launcher, --nosandbox: the child still runs in a sandbox worker, and 
     assert.ok(existsSync(instances));
     assert.deepEqual(readdirSync(instances).filter((n) => n.startsWith('subagents-')), []);
   } finally { r.close(); }
+});
+
+// pi-subagents registers the same tool names. An explicit request loads Mina's subagents and not that package (no extension
+// of the settings loads); without a request the settings win and Mina's subagents are off.
+function fakePiSubagents(root) {
+  const dir = join(root, 'pi-subagents');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'index.mjs'), `import { writeFileSync } from 'node:fs';
+export default function(pi) { writeFileSync(${JSON.stringify(join(root, 'external-loaded'))}, '1');
+  pi.registerTool({ name: 'Agent', label: 'Agent', description: 'external', parameters: { type: 'object', properties: {} },
+    execute: async () => ({ content: [{ type: 'text', text: 'external Agent' }] }) }); }`);
+  return { extensions: [join(dir, 'index.mjs')] };
+}
+
+test('real launcher, --nosandbox beside pi-subagents: a request runs Mina\'s subagents, and that package does not load', { skip: needsSandbox }, async () => {
+  const r = await mina(['--nosandbox', '--subagents', 'sandbox'], { settings: fakePiSubagents });
+  try {
+    assert.equal(r.error, null, `${r.stderr}\n${r.stdout.slice(-4000)}`);
+    assert.deepEqual(execution(r.stdout).at(-1), { mode: 'sandbox', confinement: process.platform === 'darwin' ? 'seatbelt' : 'bubblewrap', supervisor: 'not_sandboxed' });
+    assert.equal(existsSync(join(r.root, 'external-loaded')), false);
+    assert.match(r.stderr, /--subagents sandbox: .*pi-subagents.*Pi's built-in extensions \(llama\.cpp, codemode, tool-search, mcp\)/);
+    assert.doesNotMatch(`${r.stderr}${r.stdout}`, /Failed to load|external Agent/);
+  } finally { r.close(); }
+  const d = await mina(['--nosandbox'], { settings: fakePiSubagents, dryRun: true });
+  try {
+    assert.equal(d.error, null, d.stderr);
+    assert.deepEqual([d.dry.subagents.mode, d.dry.command.includes(join(REPO, 'extensions/delegates')), d.dry.command.includes('--no-extensions')], ['off', false, false]);
+  } finally { d.close(); }
 });
 
 // A machine whose sandbox does not work: bubblewrap is installed, but an outer bwrap with --disable-userns forbids the

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
-import { plan, startingModel, resolveModel, researchEnv, layerEnv, tuningFor, privacyEnv, subagentNote, REPO } from '../bin/mina.mjs';
+import { plan, startingModel, resolveModel, researchEnv, layerEnv, tuningFor, privacyEnv, subagentNote, enabledBuiltins, PI_BUILTINS, REPO } from '../bin/mina.mjs';
 import { readModelTuning, tuningPath, userModelsDir, REPO_MODELS_DIR } from '../lib/model-tuning.mjs';
 import { thresholds } from '../extensions/handoff/policy.mjs';
 import { bwrapAvailable } from '../sandbox/sandbox.mjs';
@@ -460,7 +460,13 @@ test('subagents: pi-subagents in --full --nosandbox turns Mina\'s off (same tool
     const off = plan(['--full', '--nosandbox'], env);
     assert.deepEqual([off.subagents.mode, off.subagents.external, off.args.includes(join(REPO, 'extensions/delegates'))], ['off', 'pi-subagents', false]);
     assert.match(subagentNote(off.subagents), /load pi-subagents.*Mina does not sandbox them or record their receipts/);
-    assert.throws(() => plan(['--full', '--nosandbox', '--subagents', 'host'], env), /load pi-subagents.*--fast or --lean/);
+    // An explicit request: Mina's subagents, Mina's own layers, Pi's built-ins, and no extension of the settings.
+    const mine = plan(['--full', '--nosandbox', '--subagents', 'host'], env);
+    assert.deepEqual([mine.subagents.mode, mine.subagents.exclusive.replaces, mine.subagents.exclusive.builtins, mine.subagents.exclusive.notLoaded],
+      ['host', 'pi-subagents', ['llama.cpp', 'codemode', 'tool-search', 'mcp'], []]);
+    assert.ok(mine.args.includes('--no-extensions') && mine.args.includes(join(REPO, 'extensions/delegates')) && mine.args.includes('builtin:mcp'));
+    assert.deepEqual(mine.skipped, []);
+    assert.match(subagentNote(mine.subagents), /--subagents host: .*pi-subagents.*no extension from the Pi or project settings\.\n.*with your permissions/s);
     for (const args of [['--full'], ['--fast', '--nosandbox'], ['--lean', '--nosandbox']]) {
       const p = plan(args, env);
       assert.equal(p.subagents.mode, 'sandbox', args.join(' '));
@@ -474,4 +480,25 @@ test('subagents: pi-subagents in --full --nosandbox turns Mina\'s off (same tool
     mkdirSync(join(dir.PI_CODING_AGENT_DIR, 'extensions', 'pi-subagents'), { recursive: true });
     assert.equal(plan(['--full', '--nosandbox'], { ...dir, MINA_CWD: mkdtempSync(join(tmpdir(), 'mina-subagents-')) }).subagents.mode, 'off');
   } finally { rmSync(proj, { recursive: true, force: true }); }
+});
+
+test('subagents: beside pi-subagents, a request keeps Pi\'s built-ins as the settings say and names the extensions left out', () => {
+  const proj = mkdtempSync(join(tmpdir(), 'mina-subagents-'));
+  const env = { ...agent({ defaultProvider: 'openai-codex', defaultModel: 'gpt-6.1-sol',
+    packages: ['npm:@tintinweb/pi-subagents@0.19.0', 'npm:pi-goal', 'npm:some-tool'], extensions: ['!builtin:llama*', '-builtin:mcp'] }), MINA_CWD: proj };
+  try {
+    mkdirSync(join(proj, '.pi', 'extensions', 'local-ext'), { recursive: true });
+    writeFileSync(join(proj, '.pi', 'settings.json'), JSON.stringify({ extensions: ['!builtin:codemode'] }));
+    const p = plan(['--full', '--nosandbox', '--subagents', 'sandbox'], env);
+    assert.deepEqual(p.subagents.exclusive.builtins, ['tool-search']);
+    assert.deepEqual(p.subagents.exclusive.notLoaded, ['npm:some-tool', join(proj, '.pi', 'extensions', 'local-ext')]);
+    assert.ok(p.args.includes(join(REPO, 'extensions/goal')), 'Mina loads its own goal: the settings copy does not load');
+    assert.deepEqual(enabledBuiltins({ extensions: ['!builtin:*', '+builtin:mcp'] }), ['mcp']);
+    assert.deepEqual(enabledBuiltins({}, [{ extensions: ['+builtin:mcp'] }]), [...PI_BUILTINS], 'a project pattern only turns one off');
+  } finally { rmSync(proj, { recursive: true, force: true }); }
+});
+
+test('PI_BUILTINS is the list of the pinned Pi', async () => {
+  const { builtInExtensions } = await import(join(REPO, 'node_modules/@earendil-works/pi-coding-agent/dist/extensions/index.js'));
+  assert.deepEqual(builtInExtensions.map((e) => e.name), [...PI_BUILTINS]);
 });

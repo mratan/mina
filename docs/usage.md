@@ -259,6 +259,7 @@ Mina never runs subagents on the host because the sandbox failed.
 
 With `--full --nosandbox`, Pi also loads your own Pi packages. If they include `pi-subagents`, Mina's subagents are off, because both register the same tools.
 The `Agent` tool is then the tool of `pi-subagents`: Mina does not sandbox those subagents or record their receipts.
+To use Mina's subagents in that case, give `--subagents sandbox` or `--subagents host`. That launch loads no extension from your Pi or project settings, but it keeps Pi's built-in extensions. The startup message names each extension that it leaves out.
 See [delegation](delegation.md#where-children-run).
 
 ## Research

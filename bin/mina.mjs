@@ -180,13 +180,22 @@ export function plan(argv, env = process.env) {
   mode ??= tuning?.default_mode ?? 'full';
   // Sandboxed modes never discover executable project code. Explicit trusted Mina layers stay pinned.
   const cwd = env.MINA_CWD || process.cwd();
-  const skip = !sandboxed && mode === 'full' ? userDuplicates(readJson(join(agentDir(env), 'settings.json')), ...projectSettings(cwd)) : new Set();
+  const userSettings = readJson(join(agentDir(env), 'settings.json')), projects = !sandboxed && mode === 'full' ? projectSettings(cwd) : [];
+  let skip = !sandboxed && mode === 'full' ? userDuplicates(userSettings, ...projects) : new Set();
   // Plain pi's copy of the Codex usage footer (a link to extensions/codex-usage) is discovered in --full: not loaded twice.
   if (!sandboxed && mode === 'full' && existsSync(join(agentDir(env), 'extensions', 'codex-usage'))) skip.add('codex-usage');
   if (!sandboxed && mode === 'full' && existsSync(join(agentDir(env), 'extensions', 'pi-subagents'))) skip.add('delegates');
+  // An explicit request for Mina's subagents beside pi-subagents (the same tool names): this launch loads no extension of
+  // the Pi or project settings, as the sandbox does, so Mina loads its own copies; Pi's built-ins stay as the settings say.
+  let exclusive = null;
+  if (skip.has('delegates') && requested && requested !== 'off') {
+    exclusive = { replaces: 'pi-subagents', builtins: enabledBuiltins(userSettings, projects), notLoaded: otherExtensions(env, cwd, userSettings, projects) };
+    skip = new Set();
+  }
   const box = sandboxed ? sandbox.settings({ cwd, env, write, read, network }) : null;
   if (box) box.limits = instanceLimits(sandbox.loadConfig(homedir(), env).limits ?? {});
   const subagents = subagentPlan({ requested, sandboxed, skip, workers: () => sandbox.settings({ cwd, env, write, read, network }) });
+  if (exclusive) subagents.exclusive = exclusive;
   const { extensions, skills } = layers(mode, skip, { sandboxed, delegates: subagents.mode !== 'off' });
   const pre = [];
   if (sandboxed) {
@@ -196,8 +205,10 @@ export function plan(argv, env = process.env) {
   } else {
     if (mode === 'fast' || mode === 'lean') pre.push('--no-extensions', '--no-context-files');
     if (mode === 'lean') pre.push('--no-skills');
+    if (exclusive) pre.push('--no-extensions');
   }
   for (const e of extensions) pre.push('-e', e);
+  for (const b of exclusive?.builtins ?? []) pre.push('-e', `builtin:${b}`);
   for (const s of skills) pre.push('--skill', s);
   return { args: [...pre, ...rest], mode, model, modelSource, tuning, dryRun, passthrough: false, skipped: [...skip], sandbox: box, subagents };
 }
@@ -210,9 +221,8 @@ export const SUBAGENT_MODES = Object.freeze(['sandbox', 'host', 'off']);
 export function subagentPlan({ requested, sandboxed, skip, workers }) {
   const mode = requested ?? 'sandbox';
   if (mode === 'off') return { mode, requested, reason: '--subagents off' };
-  if (skip.has('delegates')) {
+  if (skip.has('delegates')) {   // only without a request: a request loads no other extension (plan)
     const why = 'your Pi or project settings load pi-subagents, which registers the same tools (Agent, get_subagent_result, steer_subagent)';
-    if (requested) throw new Error(`mina: --subagents ${requested}: ${why}. Remove it from the settings, or start with --fast or --lean (they load no other extensions).`);
     return { mode: 'off', requested, reason: why, external: 'pi-subagents' };
   }
   if (mode === 'host' || sandboxed) return { mode, requested };
@@ -221,6 +231,33 @@ export function subagentPlan({ requested, sandboxed, skip, workers }) {
     if (requested) throw new Error(`mina: --subagents sandbox: ${problem}. Mina did not start.`);
     return { mode: 'off', requested, reason: `the worker sandbox is not available (${problem})` };
   }
+}
+
+// Pi's built-in extensions (dist/extensions/index.js of the pinned Pi), and those that the settings leave on: as Pi applies
+// the user's `extensions` patterns (!glob off, +name on, -name off). A project pattern can only turn one off here.
+export const PI_BUILTINS = Object.freeze(['llama.cpp', 'codemode', 'tool-search', 'mcp']);
+export function enabledBuiltins(user, projects = []) {
+  const glob = (p) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`);
+  const rules = (s) => (s?.extensions ?? []).filter((x) => typeof x === 'string');
+  return PI_BUILTINS.filter((name) => {
+    const path = `builtin:${name}`, own = rules(user);
+    let on = !own.some((r) => r.startsWith('!') && glob(r.slice(1)).test(path));
+    if (own.includes(`+${path}`)) on = true;
+    if (own.includes(`-${path}`)) on = false;
+    const off = projects.flatMap(rules).some((r) => (r.startsWith('!') && glob(r.slice(1)).test(path)) || r === `-${path}`);
+    return on && !off;
+  });
+}
+
+// The extensions that the Pi and project settings would load and Mina has no copy of: what a launch without them leaves out.
+export function otherExtensions(env, cwd, user, projects = []) {
+  const sources = [user, ...projects].flatMap((s) => [...(s?.packages ?? []), ...(s?.extensions ?? [])])
+    .map((x) => (typeof x === 'string' ? x : x?.source ?? '')).filter((s) => s && !/^[!+-]/.test(s));
+  const list = (dir) => { try { return readdirSync(dir).map((n) => join(dir, n)); } catch { return []; } };
+  const found = [...sources, ...list(join(agentDir(env), 'extensions')),
+    ...[...new Set([cwd, sandbox.projectRoot(cwd)])].flatMap((d) => list(join(d, '.pi', 'extensions')))];
+  const ours = (s) => /pi-subagents(?![-\w])/.test(s) || DUPLICATES.some(([re]) => re.test(s)) || s === join(agentDir(env), 'extensions', 'codex-usage');
+  return [...new Set(found.filter((s) => !ours(s)))];
 }
 
 // The checks of the folders that sandbox workers may write and read: no writable folder over trusted runtime or state, no
@@ -235,7 +272,7 @@ export function checkWorkerRoots(box, p, env = process.env) {
     ...['settings.json', 'models.json', 'auth.json', 'hot-compact.json'].map((name) => join(agentDir(env), name)),
     box.config, env.MINA_TUNING_FILE, env.PI_HOT_COMPACT_CONFIG, p.tuning?.file, userModelsDir(env),
     env.MINA_HOST_CONFIG || join(homedir(), '.config', 'mina', 'host.json'),
-    ...p.args.filter((_v, i) => ['-e', '--extension', '--skill'].includes(p.args[i - 1])),
+    ...p.args.filter((v, i) => ['-e', '--extension', '--skill'].includes(p.args[i - 1]) && !v.startsWith('builtin:')),   // Pi's own code, not a file
   ], box.writable);
   const privateRoots = [agentDir(env), instanceDirectory(env), ...sandbox.claudeState(homedir(), env), config, hostState];
   sandbox.validateReadableRoots(box.readable, { trustedRoots: privateRoots });
@@ -260,8 +297,12 @@ export function workerProblem(box, env = process.env) {
 
 // What the launcher says about the subagents of an unsandboxed session.
 export function subagentNote(s, { macos = sandbox.MACOS } = {}) {
-  if (s.mode === 'host') return 'mina: subagents (--subagents host): their tools run on this machine with your permissions, without a sandbox.\n';
-  if (s.mode === 'sandbox') return `mina: subagents: their tools run in sandbox workers (${macos ? 'Seatbelt' : 'bubblewrap'}); `
+  const x = s.exclusive;
+  const alone = x ? `mina: --subagents ${s.requested}: your Pi or project settings load ${x.replaces}, which registers the same tools. This launch loads `
+    + `Mina's layers, Pi's built-in extensions (${x.builtins.join(', ') || 'none'}), and no extension from the Pi or project settings`
+    + `${x.notLoaded.length ? `; not loaded: ${x.notLoaded.join(', ')}` : ''}.\n` : '';
+  if (s.mode === 'host') return `${alone}mina: subagents (--subagents host): their tools run on this machine with your permissions, without a sandbox.\n`;
+  if (s.mode === 'sandbox') return `${alone}mina: subagents: their tools run in sandbox workers (${macos ? 'Seatbelt' : 'bubblewrap'}); `
     + 'files that they write are then used outside the sandbox.\n';
   if (s.external) return `mina: Mina's subagents are off: ${s.reason}. Its subagents are not Mina's: Mina does not sandbox them or record their receipts.\n`;
   return `mina: Mina's subagents are off: ${s.reason}.${s.requested === 'off' ? '' : ' To run them without a sandbox: --subagents host.'}\n`;
@@ -580,7 +621,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       sandbox: p.sandbox ? { project: p.sandbox.project, network: p.sandbox.network, writable: p.sandbox.writable, hidden: p.sandbox.hidden.length, config: p.sandbox.config } : 'off',
       subagents: p.subagents.mode === 'off' ? { mode: 'off', reason: p.subagents.reason }
         : { mode: p.subagents.mode, confinement: p.subagents.mode === 'host' ? 'none' : sandbox.MACOS ? 'seatbelt' : 'bubblewrap',
-          ...(workers ? { project: workers.project, network: workers.network, writable: workers.writable } : {}) },
+          ...(workers ? { project: workers.project, network: workers.network, writable: workers.writable } : {}),
+          ...(p.subagents.exclusive ? { replaces: p.subagents.exclusive.replaces, builtins: p.subagents.exclusive.builtins, not_loaded: p.subagents.exclusive.notLoaded } : {}) },
       privacy: Object.fromEntries(Object.keys(privacyEnv(p)).map((k) => [k, runEnv[k]])),
       research: Object.fromEntries(RESEARCH_ENV.filter((k) => runEnv[k]).map((k) => [k, runEnv[k]])), command }, null, 2)}\n`);
     return 0;

@@ -100,6 +100,8 @@ These rules apply to the installation:
 
 If bubblewrap or the systemd user session is missing (on macOS: the native helpers), Mina refuses to start. There is no fallback without the sandbox.
 `--nosandbox` leaves this boundary on purpose, and it also turns off the local limits.
+The tools of subagents then still run in sandbox workers, unless you give `--subagents host` ([delegation](delegation.md#where-children-run)).
+Those workers confine the tool calls of subagents. They are not a boundary for the session.
 
 ## Limits and local stop
 

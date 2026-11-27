@@ -3,12 +3,14 @@
 // It starts the Pi pinned in this repository (package.json) with your own ~/.pi/agent, in the folder you are in, with Pi's normal
 // explicit trusted Mina layers. Project instructions cross the same worker boundary as file tools.
 //
-// Usage: mina [--full | --fast | --lean] [--nosandbox] [--sandbox-write PATH] [--sandbox-net open|packages|offline]
-//             [--mina-dry-run] [pi arguments]
+// Usage: mina [--full | --fast | --lean] [--nosandbox] [--subagents sandbox|host|off] [--sandbox-write PATH]
+//             [--sandbox-net open|packages|offline] [--mina-dry-run] [pi arguments]
 //   --full   Mina layers, research skill, and safe project instructions (model tuning can select another default)
 //   --fast   mina's packages only: no other extensions, no AGENTS.md/CLAUDE.md (smaller first prompt, for local models)
 //   --lean   Pi's base prompt and tools, without the research tools
 //   --nosandbox      run without the sandbox (it is on by default: sandbox/sandbox.mjs)
+//   --subagents MODE where the tools of Mina's subagents run (also MINA_SUBAGENTS): sandbox (default: sandbox workers, also
+//                    under --nosandbox), host (only with --nosandbox: no sandbox, your permissions), off (no subagents)
 //   --sandbox-read PATH    another read-only data root (repeatable; also "read" in the configuration)
 //   --sandbox-write PATH   another writable folder (repeatable; also "write" in ~/.config/mina/sandbox.json)
 //   --sandbox-net LEVEL    network for the agent's commands: open (default), packages, offline
@@ -40,6 +42,7 @@ import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runFileOperationSync } from '../sandbox/worker-client.mjs';
 
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const PI_CLI = join(REPO, 'node_modules/@earendil-works/pi-coding-agent/dist/cli.js');
@@ -49,7 +52,7 @@ const SESSION_FLAGS = ['--continue', '-c', '--resume', '-r', '--session', '--for
 const SUBCOMMANDS = ['install', 'remove', 'uninstall', 'update', 'list', 'config', 'auth', 'mcp'];
 
 // mina's layers, by mode. Paths are absolute so they load from any folder. `skip` names layers the user already has.
-export function layers(mode, skip = new Set(), { sandboxed = false } = {}) {
+export function layers(mode, skip = new Set(), { sandboxed = false, delegates = sandboxed } = {}) {
   // extensions/host does nothing unless the launcher opened a host session (openHostSession).
   const base = [join(REPO, 'extensions/identity'), ...(sandboxed ? [join(REPO, 'extensions/sandbox')] : []), join(REPO, 'extensions/host'),
     ...(skip.has('codex-usage') ? [] : [join(REPO, 'extensions/codex-usage')]),
@@ -58,7 +61,7 @@ export function layers(mode, skip = new Set(), { sandboxed = false } = {}) {
     ...(skip.has('claude-sdk') ? [] : [join(REPO, 'node_modules/pi-claude-subscription')])];
   const goal = skip.has('goal') ? [] : [join(REPO, 'extensions/goal')];
   const compact = skip.has('hot-compact') ? [] : [join(REPO, 'extensions/compact')];
-  const handoff = [...(sandboxed ? [join(REPO, 'extensions/delegates')] : []), join(REPO, 'extensions/handoff')];
+  const handoff = [...(delegates ? [join(REPO, 'extensions/delegates')] : []), join(REPO, 'extensions/handoff')];
   const research = [...(skip.has('research-search') ? [] : [join(REPO, 'adapters/pi-research-search')]),
     ...(skip.has('literature') ? [] : [join(REPO, 'extensions/literature')])];
   const skills = [join(REPO, 'skills/mina-research')];
@@ -70,7 +73,10 @@ export function layers(mode, skip = new Set(), { sandboxed = false } = {}) {
 // a copy of the research adapters) is not loaded twice: two extensions with the same tool names fail to load.
 const DUPLICATES = [[/pi-goal(?![-\w])/, 'goal'], [/pi-hot-compact(?![-\w])/, 'hot-compact'],
   [/pi-research-search(?![-\w])/, 'research-search'], [/pi-literature-broker(?![-\w])/, 'literature'],
-  [/pi-claude-subscription(?![-\w])/, 'claude-sdk']];
+  [/pi-claude-subscription(?![-\w])/, 'claude-sdk'],
+  // Another delegation package with the same tool names (Agent, get_subagent_result, steer_subagent) and registry: Pi keeps
+  // both loaded and gives each tool name to the first, so the two would split the tools. Mina's own subagents stay off.
+  [/pi-subagents(?![-\w])/, 'delegates']];
 export function userDuplicates(...settingsList) {
   const sources = settingsList.flatMap((settings) => [...(settings?.packages ?? []), ...(settings?.extensions ?? [])])
     .map((x) => (typeof x === 'string' ? x : x?.source ?? ''));
@@ -143,7 +149,7 @@ export function tuningFor({ provider, model }, dirs = modelDirs()) {
 export function plan(argv, env = process.env) {
   if (SUBCOMMANDS.includes(argv[0])) return { args: argv, mode: null, tuning: null, dryRun: false, passthrough: true };
   let mode = env.MINA_MODE && MODES.includes(env.MINA_MODE) ? env.MINA_MODE : null, dryRun = false;
-  let sandboxed = env.MINA_SANDBOX !== '0', network = null;
+  let sandboxed = env.MINA_SANDBOX !== '0', network = null, requested = env.MINA_SUBAGENTS?.trim() || null;
   const write = [], read = [], rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -156,8 +162,11 @@ export function plan(argv, env = process.env) {
       (a === '--sandbox-write' ? write : read).push(value);
     }
     else if (a === '--sandbox-net') network = argv[++i];
+    else if (a === '--subagents') requested = argv[++i] ?? '';
     else rest.push(a);
   }
+  if (requested !== null && !SUBAGENT_MODES.includes(requested)) throw new Error(`mina: --subagents must be one of ${SUBAGENT_MODES.join(', ')}, not ${requested || 'nothing'}`);
+  if (sandboxed && requested === 'host') throw new Error('mina: --subagents host needs --nosandbox: a sandboxed Mina runs its subagents only in sandbox workers.');
   const opensSession = rest.some((a) => SESSION_FLAGS.includes(a)) && !rest.includes('--model') && !rest.includes('--provider');
   const opened = opensSession ? sessionModel(rest, env) : null;
   const { source: resolvedSource, ...started } = opened ? { source: 'session' } : resolveModel(rest, env);
@@ -174,9 +183,11 @@ export function plan(argv, env = process.env) {
   const skip = !sandboxed && mode === 'full' ? userDuplicates(readJson(join(agentDir(env), 'settings.json')), ...projectSettings(cwd)) : new Set();
   // Plain pi's copy of the Codex usage footer (a link to extensions/codex-usage) is discovered in --full: not loaded twice.
   if (!sandboxed && mode === 'full' && existsSync(join(agentDir(env), 'extensions', 'codex-usage'))) skip.add('codex-usage');
+  if (!sandboxed && mode === 'full' && existsSync(join(agentDir(env), 'extensions', 'pi-subagents'))) skip.add('delegates');
   const box = sandboxed ? sandbox.settings({ cwd, env, write, read, network }) : null;
   if (box) box.limits = instanceLimits(sandbox.loadConfig(homedir(), env).limits ?? {});
-  const { extensions, skills } = layers(mode, skip, { sandboxed });
+  const subagents = subagentPlan({ requested, sandboxed, skip, workers: () => sandbox.settings({ cwd, env, write, read, network }) });
+  const { extensions, skills } = layers(mode, skip, { sandboxed, delegates: subagents.mode !== 'off' });
   const pre = [];
   if (sandboxed) {
     // Project instructions load through the worker, not native filesystem discovery.
@@ -188,7 +199,72 @@ export function plan(argv, env = process.env) {
   }
   for (const e of extensions) pre.push('-e', e);
   for (const s of skills) pre.push('--skill', s);
-  return { args: [...pre, ...rest], mode, model, modelSource, tuning, dryRun, passthrough: false, skipped: [...skip], sandbox: box };
+  return { args: [...pre, ...rest], mode, model, modelSource, tuning, dryRun, passthrough: false, skipped: [...skip], sandbox: box, subagents };
+}
+
+// Where the tools of Mina's subagents run (extensions/delegates/execution.mjs). `requested` is --subagents or MINA_SUBAGENTS.
+// A sandboxed Mina: sandbox workers (host is refused above). Under --nosandbox: sandbox workers by default, with the worker
+// settings of the sandbox (`workers`); host only on request. An unmet requirement of the workers never selects host: it
+// stops the launch when the mode was requested, else it turns Mina's subagents off with the reason.
+export const SUBAGENT_MODES = Object.freeze(['sandbox', 'host', 'off']);
+export function subagentPlan({ requested, sandboxed, skip, workers }) {
+  const mode = requested ?? 'sandbox';
+  if (mode === 'off') return { mode, requested, reason: '--subagents off' };
+  if (skip.has('delegates')) {
+    const why = 'your Pi or project settings load pi-subagents, which registers the same tools (Agent, get_subagent_result, steer_subagent)';
+    if (requested) throw new Error(`mina: --subagents ${requested}: ${why}. Remove it from the settings, or start with --fast or --lean (they load no other extensions).`);
+    return { mode: 'off', requested, reason: why, external: 'pi-subagents' };
+  }
+  if (mode === 'host' || sandboxed) return { mode, requested };
+  try { return { mode, requested, workers: workers() }; } catch (error) {
+    const problem = error.message.replace(/^mina( sandbox)?: /, '').replace(/, or run mina --nosandbox$/, '');
+    if (requested) throw new Error(`mina: --subagents sandbox: ${problem}. Mina did not start.`);
+    return { mode: 'off', requested, reason: `the worker sandbox is not available (${problem})` };
+  }
+}
+
+// The checks of the folders that sandbox workers may write and read: no writable folder over trusted runtime or state, no
+// trusted configuration inside a writable folder, no private state readable. For the sandbox, and for the workers of the
+// subagents under --nosandbox (Pi then reads that configuration without a sandbox). Returns the private roots.
+export function checkWorkerRoots(box, p, env = process.env) {
+  const config = dirname(box.config || join(homedir(), '.config', 'mina', 'sandbox.json'));
+  const hostState = env.MINA_HOST_STATE || join(homedir(), '.local', 'state', 'mina', 'hostd');
+  sandbox.validateWritableRoots(box.writable, { trustedRoots: [REPO, ...sandbox.defaultWritable(homedir(), env), instanceDirectory(env), artifactDirectory(env),
+    config, hostState], readable: box.readable, hidden: box.hidden });
+  sandbox.validateTrustedResources([
+    ...['settings.json', 'models.json', 'auth.json', 'hot-compact.json'].map((name) => join(agentDir(env), name)),
+    box.config, env.MINA_TUNING_FILE, env.PI_HOT_COMPACT_CONFIG, p.tuning?.file, userModelsDir(env),
+    env.MINA_HOST_CONFIG || join(homedir(), '.config', 'mina', 'host.json'),
+    ...p.args.filter((_v, i) => ['-e', '--extension', '--skill'].includes(p.args[i - 1])),
+  ], box.writable);
+  const privateRoots = [agentDir(env), instanceDirectory(env), ...sandbox.claudeState(homedir(), env), config, hostState];
+  sandbox.validateReadableRoots(box.readable, { trustedRoots: privateRoots });
+  return privateRoots;
+}
+
+// The worker settings as the variables that sandboxSettingsFromEnv reads.
+export function workerVars(box) {
+  return { MINA_SANDBOX_PROJECT: box.project, MINA_SANDBOX_NET: box.network, MINA_SANDBOX_READ: JSON.stringify(box.readable ?? []),
+    MINA_SANDBOX_WRITE: JSON.stringify(box.writable), MINA_SANDBOX_HIDE: JSON.stringify(box.hidden), MINA_SANDBOX_EXPOSE: JSON.stringify(box.exposed ?? []),
+    MINA_SANDBOX_READONLY: JSON.stringify(box.readOnly ?? []) };
+}
+
+// Whether a sandbox worker starts with these settings: a real file operation (Linux), or the native helper (macOS, whose
+// workers start through a supervisor of the Pi process). Returns the problem, or null.
+export function workerProblem(box, env = process.env) {
+  if (sandbox.MACOS) return helperProblem();
+  if (!sandbox.bwrapAvailable()) return 'bubblewrap (bwrap) is not installed';
+  try { runFileOperationSync('access', { path: box.project }, { cwd: box.project, env: { ...env, ...workerVars(box) } }); return null; }
+  catch (error) { return `a sandbox worker does not start: ${error.message.split('\n')[0].slice(0, 300)}`; }
+}
+
+// What the launcher says about the subagents of an unsandboxed session.
+export function subagentNote(s, { macos = sandbox.MACOS } = {}) {
+  if (s.mode === 'host') return 'mina: subagents (--subagents host): their tools run on this machine with your permissions, without a sandbox.\n';
+  if (s.mode === 'sandbox') return `mina: subagents: their tools run in sandbox workers (${macos ? 'Seatbelt' : 'bubblewrap'}); `
+    + 'files that they write are then used outside the sandbox.\n';
+  if (s.external) return `mina: Mina's subagents are off: ${s.reason}. Its subagents are not Mina's: Mina does not sandbox them or record their receipts.\n`;
+  return `mina: Mina's subagents are off: ${s.reason}.${s.requested === 'off' ? '' : ' To run them without a sandbox: --subagents host.'}\n`;
 }
 
 // No telemetry leaves under mina (docs/usage.md#privacy-and-network). Pi: no install ping or attribution headers
@@ -217,8 +293,8 @@ export function layerEnv(p, env = process.env, { home = homedir(), repoKeys = jo
     const dir = [repoKeys, join(home, '.config', 'mina', 'keys')].find((d) => existsSync(d));
     if (dir) out.PI_RESEARCH_KEYS_DIR = dir;
   }
-  if (p.sandbox) Object.assign(out, { MINA_SANDBOX: '1', MINA_SANDBOX_PROJECT: p.sandbox.project, MINA_SANDBOX_NET: p.sandbox.network,
-    MINA_SANDBOX_READ: JSON.stringify(p.sandbox.readable ?? []), MINA_SANDBOX_WRITE: JSON.stringify(p.sandbox.writable), MINA_SANDBOX_HIDE: JSON.stringify(p.sandbox.hidden), MINA_SANDBOX_EXPOSE: JSON.stringify(p.sandbox.exposed ?? []), MINA_SANDBOX_READONLY: JSON.stringify(p.sandbox.readOnly ?? []) });
+  if (p.sandbox) Object.assign(out, { MINA_SANDBOX: '1', ...workerVars(p.sandbox) });
+  if (p.subagents && p.subagents.mode !== 'off') out.MINA_SUBAGENTS = p.subagents.mode;
   if (!p.skipped?.includes('hot-compact') && !env.PI_HOT_COMPACT_CONFIG) {
     const user = readJson(join(agentDir(env), 'hot-compact.json')) ?? {};
     const config = hotCompactConfig(user, p.tuning, p.tuning?.context_window);
@@ -380,7 +456,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     return 0;
   }
   if (!existsSync(PI_CLI)) { process.stderr.write(`mina: the pinned Pi is missing: ${PI_CLI}\n`); return 1; }
-  const p = plan(argv, env);
+  let p;
+  try { p = plan(argv, env); } catch (e) {   // a refused flag: the message says what to do; a stack trace would only hide it
+    if (!/^mina[: ]/.test(e.message ?? '')) throw e;
+    process.stderr.write(`${e.message}\n`);
+    return 2;
+  }
   if (p.sandbox) {   // a deleted folder in sandbox.json or a flag must not stop every launch: it is left out, with a note
     const missing = sandbox.missingRoots(p.sandbox);
     for (const m of missing) process.stderr.write(`mina: the ${m.kind} folder ${m.path} (sandbox.json or --sandbox-${m.kind}) does not exist; this session does not mount it\n`);
@@ -388,7 +469,24 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     p.sandbox.writable = p.sandbox.writable.filter((x) => !gone.has(x));
     p.sandbox.readable = p.sandbox.readable.filter((x) => !gone.has(x));
   }
-  for (const s of p.skipped ?? []) process.stderr.write(`mina: your Pi or project settings already load ${({ goal: 'pi-goal', literature: 'pi-literature-broker', 'research-search': 'pi-research-search' })[s] ?? s}; mina uses that copy instead of its own\n`);
+  // Sandbox workers for the subagents of an unsandboxed Pi: the same folder rules and a worker that really starts. A
+  // requirement that is not met stops a requested launch, else it turns the subagents off. It never selects host.
+  const workers = !p.passthrough && !p.sandbox && p.subagents.mode === 'sandbox' ? p.subagents.workers : null;
+  if (workers) {
+    const gone = new Set(sandbox.missingRoots(workers).map((m) => m.path));
+    workers.writable = workers.writable.filter((x) => !gone.has(x));
+    workers.readable = workers.readable.filter((x) => !gone.has(x));
+    let problem = null;
+    try { checkWorkerRoots(workers, p, env); } catch (e) { if (!e.message?.startsWith('mina sandbox:')) throw e; problem = e.message.replace(/^mina sandbox: /, ''); }
+    problem ??= workerProblem(workers, env);
+    if (problem && p.subagents.requested) { process.stderr.write(`mina: --subagents sandbox: ${problem}. Mina did not start.\n`); return 2; }
+    if (problem) {
+      const at = p.args.indexOf(join(REPO, 'extensions/delegates'));
+      if (at > 0) p.args.splice(at - 1, 2);
+      p.subagents = { mode: 'off', requested: null, reason: `the worker sandbox is not available (${problem})` };
+    }
+  }
+  for (const s of (p.skipped ?? []).filter((x) => x !== 'delegates')) process.stderr.write(`mina: your Pi or project settings already load ${({ goal: 'pi-goal', literature: 'pi-literature-broker', 'research-search': 'pi-research-search' })[s] ?? s}; mina uses that copy instead of its own\n`);
   if (p.sandbox && p.mode === 'full' && !argv.some(a => ['--no-skills', '-ns'].includes(a))) {
     const skills = await ownerSkills({ agentDir: agentDir(env), home: homedir(), writable: p.sandbox.writable,
       privateRoots: [instanceDirectory(env), artifactDirectory(env), dirname(p.sandbox.config || join(homedir(), '.config/mina/sandbox.json')),
@@ -398,33 +496,31 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     p.sandbox.exposed.push(...skills.directories);
   }
   const runEnv = { ...env, MINA: '1', MINA_MODE: p.mode ?? '', ...privacyEnv(p) };
+  delete runEnv.MINA_SUBAGENTS; delete runEnv.MINA_SUBAGENT_SANDBOX;   // only as the launcher sets them below
   if (!p.passthrough) Object.assign(runEnv, layerEnv(p, env), { MINA_INSTANCE_ID: randomUUID() });
   let command = [process.execPath, PI_CLI, ...p.args];
-  let instance = null;
-  if (!p.passthrough && !p.sandbox && !p.dryRun) process.stderr.write('mina: --nosandbox disables worker isolation and instance OS limits. This is not an unattended boundary.\n');
+  let instance = null, workerDir = null;
+  if (!p.passthrough && !p.sandbox && !p.dryRun) {
+    process.stderr.write('mina: --nosandbox: Pi and its own tools run without the sandbox and without instance OS limits. This is not an unattended boundary.\n');
+    process.stderr.write(subagentNote(p.subagents));
+  }
+  if (p.subagents?.mode === 'sandbox' && workers && !p.dryRun) {
+    // The workers' home (kept until mina exits, as in the sandbox) and the store of long command output that they can read.
+    mkdirSync(instanceDirectory(env), { recursive: true, mode: 0o700 });
+    workerDir = mkdtempSync(join(instanceDirectory(env), 'subagents-'));
+    for (const d of ['home', 'outputs']) mkdirSync(join(workerDir, d), { mode: 0o700 });
+    runEnv.MINA_SUBAGENT_SANDBOX = JSON.stringify({ ...workerVars(workers), MINA_WORKER_HOME: join(workerDir, 'home'), MINA_WORKER_OUTPUTS: join(workerDir, 'outputs') });
+  }
   if (p.sandbox && !p.dryRun) {
     // Pi's agent folder must exist before the launch: the sandbox makes only existing folders writable for Pi, and a
     // fresh installation has none yet (Pi would fail to create it).
     mkdirSync(agentDir(env), { recursive: true, mode: 0o700 });
-    try {
-      sandbox.validateWritableRoots(p.sandbox.writable, { trustedRoots: [REPO, ...sandbox.defaultWritable(homedir(), env), instanceDirectory(env), artifactDirectory(env),
-        dirname(p.sandbox.config || join(homedir(), '.config', 'mina', 'sandbox.json')),
-        env.MINA_HOST_STATE || join(homedir(), '.local', 'state', 'mina', 'hostd')], readable: p.sandbox.readable, hidden: p.sandbox.hidden });
-    } catch (e) {   // a refused folder: the message says what to do; a stack trace would only hide it
+    let privateRoots;
+    try { privateRoots = checkWorkerRoots(p.sandbox, p, env); } catch (e) {   // a refused folder: the message says what to do
       if (!e.message?.startsWith('mina sandbox:')) throw e;
       process.stderr.write(`${e.message}\n`);
       return 1;
     }
-    sandbox.validateTrustedResources([
-      ...['settings.json', 'models.json', 'auth.json', 'hot-compact.json'].map((name) => join(agentDir(env), name)),
-      p.sandbox.config, env.MINA_TUNING_FILE, env.PI_HOT_COMPACT_CONFIG, p.tuning?.file, userModelsDir(env),
-      env.MINA_HOST_CONFIG || join(homedir(), '.config', 'mina', 'host.json'),
-      ...p.args.filter((_v, i) => ['-e', '--extension', '--skill'].includes(p.args[i - 1])),
-    ], p.sandbox.writable);
-    const privateRoots = [agentDir(env), instanceDirectory(env), ...sandbox.claudeState(homedir(), env),
-      dirname(p.sandbox.config || join(homedir(), '.config', 'mina', 'sandbox.json')),
-      env.MINA_HOST_STATE || join(homedir(), '.local', 'state', 'mina', 'hostd')];
-    sandbox.validateReadableRoots(p.sandbox.readable, { trustedRoots: privateRoots });
     runEnv.MINA_SANDBOX_PRIVATE = JSON.stringify(privateRoots); // read grants during the session use the same rule
     for (let i = 0; i < p.args.length; i++) {
       if (['-e', '--extension', '--skill'].includes(p.args[i])) {
@@ -482,12 +578,16 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (p.dryRun) {
     process.stdout.write(`${JSON.stringify({ mode: p.mode, model: p.model, model_source: p.modelSource, tuning: p.tuning?.file ?? null,
       sandbox: p.sandbox ? { project: p.sandbox.project, network: p.sandbox.network, writable: p.sandbox.writable, hidden: p.sandbox.hidden.length, config: p.sandbox.config } : 'off',
+      subagents: p.subagents.mode === 'off' ? { mode: 'off', reason: p.subagents.reason }
+        : { mode: p.subagents.mode, confinement: p.subagents.mode === 'host' ? 'none' : sandbox.MACOS ? 'seatbelt' : 'bubblewrap',
+          ...(workers ? { project: workers.project, network: workers.network, writable: workers.writable } : {}) },
       privacy: Object.fromEntries(Object.keys(privacyEnv(p)).map((k) => [k, runEnv[k]])),
       research: Object.fromEntries(RESEARCH_ENV.filter((k) => runEnv[k]).map((k) => [k, runEnv[k]])), command }, null, 2)}\n`);
     return 0;
   }
   const finish = (code) => {
     if (host?.dir) rmSync(host.dir, { recursive: true, force: true }); // the broker ends the session when this process exits
+    if (workerDir) rmSync(workerDir, { recursive: true, force: true });
     if (instance) {
       try { writeInstance(instance, { status: 'launcher_exited', observedAt: new Date().toISOString(), observation: inspectInstance(instance) }); }
       catch { writeInstance(instance, { status: 'exit_unverified', observedAt: new Date().toISOString() }); }

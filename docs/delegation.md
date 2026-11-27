@@ -9,10 +9,70 @@ These rules prevent three problems that occur in practice:
 - The final narrative of a child understates or overstates what the child did, for example "work completed: none" after two successful searches.
 - A parent reads the full result of a child again and again only to know its status.
 
+## Where children run
+
+The tools of a child run in one of two modes. The launcher selects the mode (`--subagents`, or `MINA_SUBAGENTS`).
+The delegation itself does not change with the mode: records, receipts, turn limits, the limit of four running children,
+model selection, transcripts, steering, stops, and retries are the same in both modes.
+Only the tools of the child and the read of a project role file change (`extensions/delegates/execution.mjs`).
+
+| Mina | `--subagents` | Child tools | What confines them |
+|---|---|---|---|
+| Sandboxed (default) | `sandbox` (default) | Sandbox workers with the settings of the session | bubblewrap (macOS: Seatbelt) |
+| Sandboxed | `host` | Refused: Mina does not start | — |
+| `--nosandbox` | `sandbox` (default) | Sandbox workers with the `--sandbox-*` settings and `sandbox.json` | bubblewrap (macOS: Seatbelt) |
+| `--nosandbox` | `host` | Pi's native tools in the Pi process, with your permissions | Nothing |
+| Either | `off` | No `Agent` tool | — |
+
+Each child record has `execution`: `mode` (`sandbox` or `host`), `confinement` (`bubblewrap`, `seatbelt`, or `none`), and
+`supervisor` (`sandboxed` or `not_sandboxed`, for the parent Pi). The `Agent` tool description and the system prompt of the
+child also state the mode.
+
+### What each mode guarantees
+
+- **Sandbox workers, sandboxed Mina.** The guarantees of [the sandbox](sandbox.md) apply to the child. Read grants of the
+  session apply to the child from its next call.
+- **Sandbox workers, `--nosandbox`.** Each file operation and command of the child runs in a worker with the same rules:
+  writable folders, read-only folders, hidden credential paths, and the network level of `--sandbox-net`. The child does not
+  see other host paths. The launcher checks the folders as for the sandbox. On Linux, it also starts a test worker before Pi
+  starts. On macOS, it checks the native helper, and the Pi process starts a private sandbox supervisor at the first launch.
+  The parent Pi, its own tools, `!` commands, and goal checks are not sandboxed. Protected checks do not get their
+  snapshot. The parent can read, run or commit the files that a child writes, without a sandbox. Thus this mode confines
+  the tool calls of each child. It is not a boundary for the session.
+- **Host.** The child has your permissions: it can read, write, and run all that you can, with your environment variables.
+  The tool list of a role (for example the read-only `independent` role), the turn limit, the limit of four children, and
+  the receipts are bookkeeping. They are not confinement.
+
+In all modes, a child has no `mina_host` grants, no compaction, no handoff, and no discovery of extensions or skills.
+
+### No fallback
+
+Mina never selects host mode because the sandbox failed:
+
+- If the workers of `--nosandbox --subagents sandbox` cannot start, Mina does not start.
+- If you do not give `--subagents` and the workers cannot start under `--nosandbox`, Mina starts without its subagents.
+  The startup message gives the reason.
+- A sandboxed Mina refuses `--subagents host`. A sandboxed Pi has only its outer layer to give a host child, and that layer
+  sees more than a worker, for example Pi's credentials.
+- If the egress proxy or the macOS sandbox supervisor of the workers does not start, that launch fails before a model request.
+
+### Other delegation extensions
+
+`pi-subagents` registers the same tool names (`Agent`, `get_subagent_result`, `steer_subagent`). Pi 1.3 keeps both extensions
+loaded and gives each tool name to the first extension that registers it. To prevent split tools, Mina handles the two cases:
+
+- A sandboxed Mina, `--fast` and `--lean` do not load other extensions. Mina's subagents are on.
+- `--full --nosandbox` loads your Pi packages and the project's packages. If your settings or the project's
+  `.pi/settings.json` load `pi-subagents`, or `~/.pi/agent/extensions/pi-subagents` exists, Mina's subagents are off. The
+  startup message says so. With an explicit `--subagents sandbox` or `host`, Mina does not start.
+
+The subagents of `pi-subagents` are not Mina's. Mina does not sandbox them and does not record their receipts.
+For other extensions that register an `Agent` tool, Pi shows a conflict diagnostic at startup, and Mina's tool is used.
+
 ## Required tools
 
 `Agent` accepts `required_tools`, a list of tool names. Mina compares the list with the child's selected tools: the role's
-declared tools, filtered by what the sandbox and the parent session provide. The child's selected tools never grow to meet it.
+declared tools, filtered by what the execution mode and the parent session provide. The child's selected tools never grow to meet it.
 A missing tool refuses the launch before the transcript, the `Agent`, or any provider request exists. The refusal is not a
 child start. The error names the missing tools and the child's actual tools. It distinguishes a tool the role does not declare
 from a declared tool this session lacks. For research tools, it points to `subagent_type: "researcher"`.
@@ -88,6 +148,8 @@ Each child record carries `receipts`, which are counted from the structured resu
 
 Receipts never read result text, output files or controller paths. Tools without a structured status (`read`, `write`, …) count
 only calls and errors.
+
+`execution` records where the child's tools ran ([where children run](#where-children-run)). Records written before this field existed do not have it.
 
 ## Command receipts
 

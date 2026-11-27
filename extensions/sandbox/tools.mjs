@@ -8,6 +8,21 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { runFileOperation, workerBashOperations } from '../../sandbox/worker-client.mjs';
 import { MACOS } from '../../sandbox/sandbox.mjs';
 
+// grep, find and ls as fixed commands through a bash tool, so they have the same parameters and limits wherever bash runs.
+export function createSearchTools(bash, cwd, describe) {
+  const quote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
+  return ['grep', 'find', 'ls'].map((name) => ({ name, label: name, description: describe(name),
+    parameters: { type: 'object', properties: { path: { type: 'string' }, pattern: { type: 'string' },
+      limit: { type: 'integer', minimum: 1, maximum: 1000 } }, required: name === 'grep' ? ['pattern'] : [] },
+    execute: (id, args, signal, update, ctx) => {
+      const path = quote(resolve(cwd, args.path ?? '.'));
+      const limit = Math.min(1000, Math.max(1, args.limit ?? 100));
+      const command = name === 'ls' ? `ls -la -- ${path}` : name === 'find'
+        ? `find ${path} -type f -name ${quote(args.pattern ?? '*')}` : `grep -RnE -- ${quote(args.pattern)} ${path}`;
+      return bash.execute(id, { command: `${command} | head -n ${limit} | head -c 40000` }, signal, update, ctx);
+    } }));
+}
+
 export function createSandboxTools({ cwd = process.cwd(), env = process.env, getEgressSocket = () => null } = {}) {
   const calls = new AsyncLocalStorage();
   const file = (action, args) => runFileOperation(action, args, { cwd, env, signal: calls.getStore() });
@@ -28,18 +43,7 @@ export function createSandboxTools({ cwd = process.cwd(), env = process.env, get
     createEditToolDefinition(cwd, { operations: { readFile, writeFile, access } }),
     createBashToolDefinition(cwd, { operations: workerBashOperations({ env, getEgressSocket }), exposeSessionEnvironment: false }),
   ];
-  const bash = tools.find((tool) => tool.name === 'bash');
-  const quote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
-  for (const name of ['grep', 'find', 'ls']) tools.push({ name, label: name, description: `Read-only ${name} through the same isolated worker.`,
-    parameters: { type: 'object', properties: { path: { type: 'string' }, pattern: { type: 'string' },
-      limit: { type: 'integer', minimum: 1, maximum: 1000 } }, required: name === 'grep' ? ['pattern'] : [] },
-    execute: (id, args, signal, update, ctx) => {
-      const path = quote(resolve(cwd, args.path ?? '.'));
-      const limit = Math.min(1000, Math.max(1, args.limit ?? 100));
-      const command = name === 'ls' ? `ls -la -- ${path}` : name === 'find'
-        ? `find ${path} -type f -name ${quote(args.pattern ?? '*')}` : `grep -RnE -- ${quote(args.pattern)} ${path}`;
-      return bash.execute(id, { command: `${command} | head -n ${limit} | head -c 40000` }, signal, update, ctx);
-    } });
+  tools.push(...createSearchTools(tools.find((tool) => tool.name === 'bash'), cwd, (name) => `Read-only ${name} through the same isolated worker.`));
   return tools.map((tool) => { const execute = tool.execute;
     return { ...tool,
       // Native edit/write previews can read controller files before execution guards run.

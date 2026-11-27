@@ -45,7 +45,7 @@ Pi's built-in `mcp`, `codemode`, `tool-search`, and `llama.cpp` extensions stay 
 
 | Item | What it does |
 |---|---|
-| `--mina-dry-run` | Shows the Pi command, the tuning file, and the sandbox. Pi does not start. |
+| `--mina-dry-run` | Shows the Pi command, the tuning file, the sandbox, and where the tools of subagents run. Pi does not start. |
 | `--verbose` | Shows the instance ID, the local limits, and the stop command at startup. |
 | `mina install`, `remove`, `update`, `list`, `config`, `auth`, `mcp` | Pi's own subcommands. They run as in Pi. |
 | `mina status`, `mina status ID`, `mina stop ID` | Show and stop Mina instances ([the sandbox](#limits-and-instances)). |
@@ -54,6 +54,7 @@ Pi's built-in `mcp`, `codemode`, `tool-search`, and `llama.cpp` extensions stay 
 | `MINA_MODEL=provider/id` | The model for new sessions. |
 | `MINA_MODE=full\|fast\|lean` | The default mode. |
 | `MINA_SANDBOX=0` | The same as `--nosandbox`. |
+| `MINA_SUBAGENTS=sandbox\|host\|off` | The same as `--subagents` ([subagents](#subagents)). |
 | `MINA_HOST=0` | Disables the host broker for this launch. |
 | `MINA_TUNING_FILE=path.json` | Replaces the tuning file of the model. |
 | `MINA_MODELS_DIR=folder` | The folder of your own tuning files. The default is `~/.config/mina/models/`. |
@@ -223,7 +224,7 @@ This limit does not apply while `/mina-handoff` waits for subagents.
 
 ## Subagents
 
-In the sandbox, the agent can start subagents with the `Agent` tool.
+The agent can start subagents with the `Agent` tool.
 `get_subagent_result` reads a result, and `steer_subagent` sends a message to a running subagent.
 
 | Type | Tools |
@@ -236,12 +237,29 @@ In the sandbox, the agent can start subagents with the `Agent` tool.
 - A maximum of four subagents run at the same time.
 - The number of subagents that one launch of Mina can start in total has no limit.
 - Each subagent has a maximum of 100 turns by default (200 at most).
-- Subagents run in the sandbox and have no host access.
+- By default, the tools of subagents run in sandbox workers, also with `--nosandbox`. They have no host access.
 - A model request of a subagent that fails with a connection error or a timeout is retried at most two times. No tool call runs again.
 
 Mina records each tool call of a subagent, and the command, status and exit code of each bash run. It also records how the subagent stopped.
 The parent agent reads these records, not only the final report of the subagent. An exit code of 0 is not a verified test pass.
 See [delegation](delegation.md).
+
+`--subagents` (or `MINA_SUBAGENTS`) selects where the tools of subagents run:
+
+| Value | Where the tools run |
+|---|---|
+| `sandbox` | In sandbox workers. This is the default. With `--nosandbox`, the workers use the `--sandbox-read`, `--sandbox-write`, and `--sandbox-net` options and `~/.config/mina/sandbox.json`. |
+| `host` | On your computer, with your permissions, without a sandbox. Only with `--nosandbox`: a sandboxed Mina does not start with it. |
+| `off` | Nowhere: the session has no `Agent` tool. |
+
+With `--nosandbox`, the sandbox workers confine only the tool calls of subagents.
+The main agent, its tools, and goal checks run without a sandbox, and they can use the files that subagents write.
+If the workers cannot start, Mina starts without subagents and tells you why. With `--subagents sandbox`, Mina does not start.
+Mina never runs subagents on the host because the sandbox failed.
+
+With `--full --nosandbox`, Pi also loads your own Pi packages. If they include `pi-subagents`, Mina's subagents are off, because both register the same tools.
+The `Agent` tool is then the tool of `pi-subagents`: Mina does not sandbox those subagents or record their receipts.
+See [delegation](delegation.md#where-children-run).
 
 ## Research
 
@@ -356,7 +374,8 @@ Credentials stay hidden also inside folders that you add, for example `~/.ssh`, 
 | `--sandbox-net open` | Commands can connect to public hosts on ports 80 and 443 through a proxy. The proxy refuses private, LAN, and loopback addresses. This is the default. |
 | `--sandbox-net packages` | Commands can connect only to package hosts: npm, PyPI, GitHub, GitLab, crates.io, Go, conda, Bioconductor, and CRAN. |
 | `--sandbox-net offline` | Commands have no network. |
-| `--nosandbox` | Turns off the sandbox and the local limits. |
+| `--nosandbox` | Turns off the sandbox and the local limits for Pi and its tools. By default, subagents still run in sandbox workers ([subagents](#subagents)). |
+| `--subagents sandbox\|host\|off` | Selects where the tools of subagents run ([subagents](#subagents)). |
 
 The network modes apply to the agent's commands. They do not apply to the model provider or to the research tools.
 
@@ -482,7 +501,7 @@ This traffic stays:
 These gaps are not closed yet:
 
 - The proxy of a research server lets the server connect to each public host, because open-access copies can be on any publisher's site.
-- Host workloads (`mina_host`) and `--nosandbox` sessions have the full network of your computer.
+- Host workloads (`mina_host`) and `--nosandbox` sessions have the full network of your computer. Under `--nosandbox`, the sandbox workers of subagents use the `--sandbox-net` level.
 - The `model` argument of the `Agent` tool, and the compaction model in `.pi/hot-compact.json`, can select a different provider than the session's provider.
 
 Plain `pi` outside Mina does not get these settings. To stop its install report, set `"enableInstallTelemetry": false` in `~/.pi/agent/settings.json`. To also stop its catalog requests and version check, start it with `PI_OFFLINE=1`.

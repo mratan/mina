@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
-import { plan, startingModel, resolveModel, researchEnv, layerEnv, tuningFor, privacyEnv, REPO } from '../bin/mina.mjs';
+import { plan, startingModel, resolveModel, researchEnv, layerEnv, tuningFor, privacyEnv, subagentNote, REPO } from '../bin/mina.mjs';
 import { readModelTuning, tuningPath, userModelsDir, REPO_MODELS_DIR } from '../lib/model-tuning.mjs';
 import { thresholds } from '../extensions/handoff/policy.mjs';
 import { bwrapAvailable } from '../sandbox/sandbox.mjs';
@@ -410,4 +410,68 @@ test('host access question: only on an interactive start, for a session without 
     writeFileSync(env.MINA_HOST_CONFIG, '{}');
     assert.equal(shouldOfferSetup(true, env, { gpu: true, macos: true }), false, 'a policy exists');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('subagents: sandbox workers by default, also under --nosandbox; host only with --nosandbox; off on request', () => {
+  const proj = mkdtempSync(join(tmpdir(), 'mina-subagents-'));
+  const env = { ...codex, MINA_CWD: proj };
+  const delegates = join(REPO, 'extensions/delegates');
+  try {
+    const boxed = plan(['--full'], env);
+    assert.deepEqual([boxed.subagents.mode, boxed.subagents.workers, boxed.args.includes(delegates)], ['sandbox', undefined, true]);
+    assert.equal(layerEnv(boxed, env).MINA_SUBAGENTS, 'sandbox');
+    // Under --nosandbox the workers get the settings of the sandbox, with its flags.
+    const mixed = plan(['--nosandbox', '--sandbox-net', 'offline', '--sandbox-write', proj], env);
+    assert.deepEqual([mixed.subagents.mode, mixed.subagents.workers.network, mixed.subagents.workers.project, mixed.args.includes(delegates)],
+      ['sandbox', 'offline', proj, true]);
+    const mixedEnv = layerEnv(mixed, env);
+    assert.deepEqual([mixedEnv.MINA_SUBAGENTS, mixedEnv.MINA_SANDBOX, mixedEnv.MINA_SANDBOX_PROJECT], ['sandbox', undefined, undefined]);
+    assert.ok(plan(['--fast', '--nosandbox'], env).args.includes(delegates));
+    const host = plan(['--nosandbox', '--subagents', 'host'], env);
+    assert.deepEqual([host.subagents.mode, host.subagents.workers, layerEnv(host, env).MINA_SUBAGENTS], ['host', undefined, 'host']);
+    assert.equal(plan(['--nosandbox'], { ...env, MINA_SUBAGENTS: 'host' }).subagents.mode, 'host');
+    for (const args of [['--nosandbox', '--subagents', 'off'], ['--subagents', 'off']]) {
+      const off = plan(args, env);
+      assert.deepEqual([off.subagents.mode, off.args.includes(delegates), layerEnv(off, env).MINA_SUBAGENTS], ['off', false, undefined]);
+    }
+    // A sandboxed Mina never runs host subagents; an unknown mode is refused.
+    assert.throws(() => plan(['--subagents', 'host'], env), /--subagents host needs --nosandbox/);
+    assert.throws(() => plan([], { ...env, MINA_SUBAGENTS: 'host' }), /--subagents host needs --nosandbox/);
+    assert.throws(() => plan(['--nosandbox', '--subagents', 'anywhere'], env), /must be one of sandbox, host, off/);
+    assert.ok(!host.args.includes('--subagents') && !host.args.includes('host'));
+  } finally { rmSync(proj, { recursive: true, force: true }); }
+});
+
+test('subagents: workers that the sandbox rules refuse turn the subagents off, or stop a requested start; never host', () => {
+  const home = { ...codex, MINA_CWD: homedir() };   // the sandbox refuses a project that is or contains the home folder
+  const off = plan(['--nosandbox'], home);
+  assert.equal(off.subagents.mode, 'off');
+  assert.match(off.subagents.reason, /the worker sandbox is not available \(the project folder .* contains your home folder; cd into a project\)$/);
+  assert.ok(!off.args.includes(join(REPO, 'extensions/delegates')));
+  assert.match(subagentNote(off.subagents), /subagents are off: .* To run them without a sandbox: --subagents host\./);
+  assert.throws(() => plan(['--nosandbox', '--subagents', 'sandbox'], home), /--subagents sandbox: .*home folder.*Mina did not start/);
+  assert.equal(plan(['--nosandbox', '--subagents', 'host'], home).subagents.mode, 'host');
+});
+
+test('subagents: pi-subagents in --full --nosandbox turns Mina\'s off (same tool names); other modes load no other extensions', () => {
+  const proj = mkdtempSync(join(tmpdir(), 'mina-subagents-'));
+  const env = { ...agent({ defaultProvider: 'openai-codex', defaultModel: 'gpt-6.1-sol', packages: ['npm:@tintinweb/pi-subagents@0.19.0'] }), MINA_CWD: proj };
+  try {
+    const off = plan(['--full', '--nosandbox'], env);
+    assert.deepEqual([off.subagents.mode, off.subagents.external, off.args.includes(join(REPO, 'extensions/delegates'))], ['off', 'pi-subagents', false]);
+    assert.match(subagentNote(off.subagents), /load pi-subagents.*Mina does not sandbox them or record their receipts/);
+    assert.throws(() => plan(['--full', '--nosandbox', '--subagents', 'host'], env), /load pi-subagents.*--fast or --lean/);
+    for (const args of [['--full'], ['--fast', '--nosandbox'], ['--lean', '--nosandbox']]) {
+      const p = plan(args, env);
+      assert.equal(p.subagents.mode, 'sandbox', args.join(' '));
+      assert.ok(p.args.includes('--no-extensions'), args.join(' '));
+    }
+    // The project's settings and a discovered extension folder count too.
+    mkdirSync(join(proj, '.pi'));
+    writeFileSync(join(proj, '.pi', 'settings.json'), JSON.stringify({ packages: ['git:github.com/x/pi-subagents'] }));
+    assert.equal(plan(['--full', '--nosandbox'], { ...codex, MINA_CWD: proj }).subagents.mode, 'off');
+    const dir = agent({});
+    mkdirSync(join(dir.PI_CODING_AGENT_DIR, 'extensions', 'pi-subagents'), { recursive: true });
+    assert.equal(plan(['--full', '--nosandbox'], { ...dir, MINA_CWD: mkdtempSync(join(tmpdir(), 'mina-subagents-')) }).subagents.mode, 'off');
+  } finally { rmSync(proj, { recursive: true, force: true }); }
 });

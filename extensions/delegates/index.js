@@ -1,4 +1,5 @@
-// Small native delegation. Children receive an explicit tool subset, never discovery or host grants.
+// Small native delegation. Children receive an explicit tool subset, never discovery or host grants. Where those tools run
+// (sandbox workers, or the host when the launcher was asked for it) is the transport of execution.mjs.
 import { Agent } from '@earendil-works/pi-agent-core';
 import { isContextOverflow, isRetryableAssistantError, retryDelayMs } from '@earendil-works/pi-ai';
 import { SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
@@ -6,14 +7,11 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, relative, resolve, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
-import { runFileOperation } from '../../sandbox/worker-client.mjs';
-import { createSandboxTools } from '../sandbox/tools.mjs';
-import { validateTrustedResources, sandboxSettingsFromEnv } from '../../sandbox/sandbox.mjs';
+import { createTransport, describeExecution } from './execution.mjs';
 import { createDelegateUI, renderAgentCall, renderAgentResult, renderChildCall, renderChildResult, clean } from './ui.mjs';
 
 const KEY = Symbol.for('mina:delegates');
 const MANAGER = Symbol.for('pi-subagents:manager');
-const EGRESS = Symbol.for('mina:worker-egress');
 // Read-oriented research tools a child may inherit from the parent session, and only when its role declares them.
 const RESEARCH = new Set(['research_search', 'web_fetch', 'literature_search', 'paper_resolve', 'paper_get', 'citation_expand', 'literature_db', 'supplement_get']);
 // The model reads `value`; `extra` is display-only detail for the tool rows.
@@ -144,8 +142,9 @@ function page(textValue, offset, maxChars) {
   return { slice: textValue.slice(offset, end), next: end < total ? end : null };
 }
 
-export default function minaDelegates(pi, { env = process.env } = {}) {
+export default function minaDelegates(pi, { env = process.env, transport = createTransport(env) } = {}) {
   const instance = env.MINA_INSTANCE_ID ?? `direct-${process.pid}`;
+  const told = describeExecution(transport);
   const agentDir = env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), '.pi', 'agent');
   let ledger = globalThis[KEY];
   if (!ledger || ledger.instance !== instance) globalThis[KEY] = ledger = { instance, admissions: 0, records: new Map() };
@@ -164,7 +163,8 @@ export default function minaDelegates(pi, { env = process.env } = {}) {
     result: r.result, error: r.error, stopReason: r.stopReason, maxTurns: r.maxTurns, requestedMaxTurns: r.requestedMaxTurns, maxTurnsNote: r.maxTurnsNote,
     turns: r.turns, tools: r.tools, transcript: r.transcript,
     requiredTools: r.requiredTools, taskId: r.taskId, supersedes: r.supersedes, revision: r.revision, resultRevision: r.resultRevision,
-    receipts: receiptSummary(r), commands: commandSummary(r), retries: r.retries?.length ? r.retries.map((x) => ({ ...x })) : undefined, outcome: outcome(r) });
+    receipts: receiptSummary(r), commands: commandSummary(r), retries: r.retries?.length ? r.retries.map((x) => ({ ...x })) : undefined,
+    execution: r.execution ? { ...r.execution } : undefined, outcome: outcome(r) });
   const display = (r) => ({ startedAt: r.startedAt, completedAt: r.completedAt, toolUses: r.toolUses, lifetimeUsage: r.lifetimeUsage,
     stopped: r.stopped, modelName: r.invocation?.modelName });
 
@@ -195,12 +195,10 @@ export default function minaDelegates(pi, { env = process.env } = {}) {
     if (!/^[A-Za-z0-9_-]+$/.test(type)) throw new Error('Invalid agent type.');
     let body;
     // A project symlink must not read a controller credential as an agent definition.
-    try { body = (await runFileOperation('read', { path: join(cwd, '.pi', 'agents', `${type}.md`) }, { cwd, env })).toString(); }
+    try { body = await transport.readProjectFile(join(cwd, '.pi', 'agents', `${type}.md`), cwd); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (body === undefined) {
-      const path = join(agentDir, 'agents', `${type}.md`);
-      validateTrustedResources([path], sandboxSettingsFromEnv(env, { cwd }).writable);
-      try { body = readFileSync(path, 'utf8'); }
+      try { body = transport.readUserFile(join(agentDir, 'agents', `${type}.md`), cwd); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     if (body === undefined && !['delegate', 'independent', 'general-purpose', 'researcher'].includes(type)) throw new Error(`Unknown agent type: ${type}`);
@@ -311,6 +309,7 @@ export default function minaDelegates(pi, { env = process.env } = {}) {
 
   async function launch(args, ctx, onUpdate) {
     if (retired) throw new Error('This delegation runtime is retired.');
+    if (transport.refusal) throw new Error(`${transport.refusal} No child was started and no model request was made.`);
     if (args.isolation && args.isolation !== 'off') throw new Error('Automatic worktree isolation is not supported. Assign separate files or prepare a worktree first.');
     const required = validateRequired(args);
     const live = [...records.values()].filter((r) => r.status === 'running');
@@ -345,6 +344,9 @@ export default function minaDelegates(pi, { env = process.env } = {}) {
       try {
       const type = args.subagent_type ?? 'delegate';
       const d = await definition(type, ctx.cwd);
+      // The workers' egress proxy (and on macOS their supervisor) when this Pi is not sandboxed. A failure refuses the launch.
+      try { await transport.ready(); }
+      catch (error) { throw new Error(`The sandbox workers of the subagents could not start: ${error.message}. No child was started and no model request was made.`); }
       if (retired) throw new Error('Delegation runtime retired before launch.');
       // Another task's launch may have committed while the definition loaded (B supersedes A beside A supersedes B). Check the
       // graph again now; nothing below awaits before the record is committed, so the next launch to resume sees this one.
@@ -361,7 +363,7 @@ export default function minaDelegates(pi, { env = process.env } = {}) {
         return ctx.modelRegistry.find(slash < 0 ? ctx.model.provider : args.model.slice(0, slash), slash < 0 ? args.model : args.model.slice(slash + 1));
       })() : ctx.model;
       if (!model) throw new Error('Requested child model is unavailable. No provider request was made.');
-      const defs = createSandboxTools({ cwd: ctx.cwd, env, getEgressSocket: () => globalThis[EGRESS]?.() ?? null });
+      const defs = transport.tools(ctx.cwd);
       const tools = defs.filter((t) => d.tools.includes(t.name));
       // Existing research transports remain intact. Only these read-oriented tools can be inherited.
       for (const t of ctx.tools ?? []) if (RESEARCH.has(t.name) && d.tools.includes(t.name)) tools.push(t);
@@ -382,10 +384,10 @@ export default function minaDelegates(pi, { env = process.env } = {}) {
         turns: 0, toolUses: 0, compactionCount: 0, tools: tools.map((t) => t.name), transcript: store.getSessionFile(), color: d.color,
         lifetimeUsage: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 }, declaredTools: d.tools, requiredTools: required,
         taskId: taskId ?? id, supersedes, revision: 0, resultRevision: 0, receipts: emptyReceipts(), anchor: ctx.sessionManager?.getLeafId?.() ?? null,
-        cwd: ctx.cwd, commands: emptyCommands(), retry: settings.getRetrySettings() };
+        cwd: ctx.cwd, commands: emptyCommands(), retry: settings.getRetrySettings(), execution: { ...transport.receipt } };
       const record = r;
       const agent = new Agent({ initialState: { model, thinkingLevel: args.thinking ?? ctx.thinkingLevel ?? 'off', tools,
-        systemPrompt: `${d.prompt}\nYou are a bounded child in ${ctx.cwd}. Use only your declared tools. You have no host grants, compaction or handoff. Preserve partial work and report it.\n${JUDGMENT}`,
+        systemPrompt: `${d.prompt}\nYou are a bounded child in ${ctx.cwd}. Use only your declared tools. ${told.child} You have no mina_host grants, compaction or handoff. Preserve partial work and report it.\n${JUDGMENT}`,
         messages: args.inherit_context ? (ctx.sessionManager.getBranch() ?? []).filter((e) => e.type === 'message' && e.message?.role !== 'system').map((e) => e.message) : [] },
         streamFn: (m, c, options) => {
           if (retired || record.turns >= record.maxTurns) {
@@ -582,9 +584,10 @@ export default function minaDelegates(pi, { env = process.env } = {}) {
   const label = (id) => { const r = records.get(id); return r ? { type: clean(r.type), description: clean(r.description) } : null; };
 
   pi.registerTool({ name: 'Agent', label: 'Agent',
-    description: 'Run delegate, independent, researcher, or a project/user role. Children use explicit safe tools. Four concurrent children. No child host access or executable resource discovery. '
+    description: `Run delegate, independent, researcher, or a project/user role. ${told.tool} Four concurrent children. `
       + 'For literature or web research use subagent_type "researcher" or pass required_tools (for example ["literature_search","paper_get"]): a launch whose child would lack a required tool fails before any model request. '
       + 'The receipt lists the actual tools, tool receipts (counts by outcome) and a lifecycle status; completed means the child stopped, not that its task or evidence is complete. '
+      + 'execution says where the child\'s tools ran (mode sandbox or host) and what confined them (confinement: bubblewrap, seatbelt or none). '
       + 'outcome.termination is normal or the failure cause (output_limit, transport, provider_error, context_overflow, turn_limit, stopped, aborted, shutdown, exception). '
       + 'A transport failure is retried twice at most, without replaying tool calls; retries lists them. '
       + 'commands lists the latest bash runs with status and exit_code: exit 0 is not a verified test pass; read the output with get_subagent_result run_id. '
@@ -644,5 +647,6 @@ export default function minaDelegates(pi, { env = process.env } = {}) {
     const owned = [...records.values()].filter((r) => r.owner === owner && r.status === 'running');
     for (const r of owned) { r.agent.abort(); r.wake?.(); }
     await Promise.all(owned.map((r) => r.run));
+    await transport.close();
   });
 }

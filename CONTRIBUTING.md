@@ -26,7 +26,7 @@ Mina is Pi with layers on top. Each change must keep this rule:
 | `extensions/compact/` | The adapter around the unmodified `pi-hot-compact`. |
 | `extensions/literature/` | The literature tools and `supplement_get`. |
 | `extensions/sandbox/` | The sandboxed `read`, `write`, `edit`, and `bash` tools, their renderers, and `mina_sandbox_request`. |
-| `extensions/delegates/` | The `Agent` tool, child records and receipts, and the subagent display. |
+| `extensions/delegates/` | The `Agent` tool, child records and receipts, and the subagent display. `execution.mjs` selects where child tools run (sandbox workers or host). |
 | `extensions/host/` | The `mina_host` client of the host broker. |
 | `extensions/identity/`, `extensions/footer/`, `extensions/codex-usage/` | The identity prompt section, the footer, and the plan limits. |
 | `sandbox/` | The sandbox rules (`sandbox.mjs`), the worker and its client, project file access for trusted code, and the protected check runner. |

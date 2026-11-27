@@ -387,7 +387,7 @@ The sandbox has important limits:
 
 - The agent can change or delete files in the project and other writable folders.
 - Project data can leave through model requests, research tools, and permitted public web requests.
-- Host workloads and `--nosandbox` sessions have separate, broader access.
+- Host workloads and `--nosandbox` sessions have separate, broader access. Under `--nosandbox`, only the tool calls of subagents stay in sandbox workers.
 
 See [the sandbox boundary](docs/sandbox.md) for the threat model and [sandbox usage](docs/usage.md#the-sandbox) for controls.
 
@@ -425,7 +425,9 @@ See [host operations](docs/usage.md#host-operations), [host setup](docs/host-pro
 
 The agent can delegate to general workers, read-only reviewers, and researchers.
 Up to four subagents run concurrently. The total number of launches has no limit.
-Subagents run in the sandbox and have no host access.
+By default, the tools of subagents run in sandbox workers, also under `--nosandbox`, and they have no host access.
+Only `--nosandbox --subagents host` runs them on the host, with your permissions. Mina never selects host mode because the sandbox failed.
+Each receipt states where the child's tools ran.
 
 Each role has an explicit tool set.
 The parent can steer a running subagent and read its paged results.

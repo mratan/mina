@@ -164,11 +164,11 @@ export function macEgressEnv({ port, token }) {
 // The request for one worker call on macOS (sandbox/macos/supervisor.mjs builds the profile from it; the same settings as
 // innerArgs). HOME, TMPDIR and the XDG folders come from the supervisor: they are paths of the instance and of the call.
 export function macWorkerRequest(argv, { cwd, project = cwd, writable = [project], readable = [], hidden = [], exposed = [], readOnly = [],
-  network = 'offline', egressSocket = null, env = process.env, frozen = null }) {
+  excluded = [], network = 'offline', egressSocket = null, env = process.env, frozen = null }) {
   if (network !== 'offline' && !egressSocket?.port) throw new Error(`mina sandbox: ${network} network needs the egress proxy`);
   const commandEnv = { ...scrubEnv(env), PATH: env.MINA_WORKER_PATH || env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin',
     ...(network !== 'offline' ? macEgressEnv(egressSocket) : {}) };
-  return { kind: 'worker', argv, cwd, roots: { cwd, project, writable, readable, hidden, exposed, readOnly }, network,
+  return { kind: 'worker', argv, cwd, roots: { cwd, project, writable, readable, hidden, exposed, readOnly, excluded }, network,
     egressPort: network !== 'offline' ? egressSocket.port : null, env: commandEnv, frozen,
     home: env.MINA_WORKER_HOME || null, outputs: env.MINA_WORKER_OUTPUTS || null };
 }
@@ -236,6 +236,7 @@ const canonical = (p) => {
     }
   }
 };
+export const realPath = canonical;
 const runtimeFiles = [fileURLToPath(import.meta.url), join(REPO, 'sandbox/worker.mjs'), NETBRIDGE_PATH, process.execPath];
 export function validateRootPolicy(roots, trustedRoots = []) {
   const reserved = ['/usr', '/etc', '/dev', '/proc', '/sys', '/run', '/home/mina', ...runtimeFiles, ...trustedRoots].map(canonical);
@@ -276,10 +277,11 @@ export function validateTrustedResources(paths, writable) {
 // The same scan finds repositories whose git data is partly elsewhere (objects/info/alternates of a `git clone --shared`,
 // the .git file of a git worktree). If that data exists but the sandbox does not show it (not in a writable or `readable`
 // root, or `hidden`), git fails in the sandbox with errors that do not name the cause, so Mina refuses with the fixes.
-export function validateWritableRoots(roots, { trustedRoots = [], readable = [], hidden = [] } = {}) {
+// `excluded`: the paths of hiddenExclusions, which no worker can reach; the scan leaves them out.
+export function validateWritableRoots(roots, { trustedRoots = [], readable = [], hidden = [], excluded = [] } = {}) {
   validateRootPolicy(roots, trustedRoots);
   const found = hardlinkFindings();
-  for (const root of [...new Set(roots.map(canonical))]) scanRoot(root, true, found);
+  for (const root of [...new Set(roots.map(canonical))]) scanRoot(root, true, found, excluded);
   if (found.total) throw new Error([
     `mina sandbox: writable hardlink: ${found.total} file${found.total === 1 ? '' : 's'} in the writable folders ${found.total === 1 ? 'has' : 'have'} more than one link (nlink > 1).`,
     'A change through a link in the sandbox also changes the other links, which can be outside the sandbox. Mina does not start.',
@@ -291,11 +293,12 @@ export function validateWritableRoots(roots, { trustedRoots = [], readable = [],
 // A read-only mount does not stop connect(2) to a Unix socket or a write to a FIFO, so either one in a data root is a channel
 // to a process outside the sandbox. Device nodes are refused too. `st` is a Stats or a Dirent: both have these methods.
 function refuseSpecial(p, st) {
-  if (st.isSocket()) throw new Error(`mina sandbox: Unix socket in declared root; remove it or choose a narrower root: ${p}`);
+  if (st.isSocket()) throw new Error(`mina sandbox: Unix socket in declared root; remove it, hide its folder ("hide" in sandbox.json), or choose a narrower root: ${p}`);
   if (st.isBlockDevice() || st.isCharacterDevice() || st.isFIFO()) throw new Error(`mina sandbox: unsupported special file in declared root: ${p}`);
 }
-function scanRoot(root, writable, found = null) {
+function scanRoot(root, writable, found = null, excluded = []) {
   const visit = (p, entry = null) => {
+    if (excluded.includes(p)) return;   // a canonical path: the walk starts at a real path and follows no symlink
     // A readable root needs only the type of each entry, which the folder listing gives (Node runs lstat for an entry
     // whose filesystem does not report the type). A writable root also needs the link count, so lstat.
     const st = entry && !writable ? entry : lstatSync(p); // Errors (including permissions) fail closed.
@@ -476,13 +479,42 @@ export function missingRoots(s) {
     ...s.readable.map((path) => ({ path, kind: 'read' }))].filter(({ path }) => !existsSync(path));
 }
 
-export function validateReadableRoots(roots, { trustedRoots = [] } = {}) {
+export function validateReadableRoots(roots, { trustedRoots = [], excluded = [] } = {}) {
   for (const root of roots) {
     const p = canonical(root);
     refusePrivateOverlap(p, trustedRoots);
-    scanRoot(p, false);
+    scanRoot(p, false, null, excluded);
   }
   return true;
+}
+
+// The hidden folders that the launch checks leave out (docs/sandbox.md#hidden-folders), because no worker path leads into
+// them: an existing folder (its real path), strictly inside a root of the launch, with no root and no exposed path inside
+// it. Each worker masks it and pins its parent folders (workerRoots). A hidden file, a hidden root, or a hidden folder that
+// shows something inside it is checked as before. Each is recorded with its device and inode: a worker call refuses when
+// the folder at the path is no longer the same one, because the contents of the folder were never checked.
+// Linux only: on macOS the denies are path rules, and whether a worker can link(2) or clonefile(2) a file out of a denied
+// folder is not tested yet, so a hidden folder there is scanned as before.
+export function hiddenExclusions({ writable = [], readable = [], readOnly = [], exposed = [], hidden = [] }, { macos = MACOS } = {}) {
+  if (macos) return [];
+  const roots = [...writable, ...readable, ...readOnly].filter(existsSync).map(canonical);
+  const shown = [...roots, ...exposed.filter(existsSync).map(canonical)];
+  const out = [];
+  for (const h of new Set(hidden.filter(existsSync).map(canonical))) {
+    const st = lstatSync(h, { bigint: true });
+    if (!st.isDirectory() || !roots.some((r) => r !== h && contains(r, h)) || shown.some((r) => contains(h, r))) continue;
+    out.push({ path: h, dev: String(st.dev), ino: String(st.ino) });
+  }
+  return out.filter((e) => !out.some((o) => o !== e && contains(o.path, e.path)));
+}
+const DIGITS = /^\d+$/;
+function excludedFromEnv(env) {
+  if (env.MINA_SANDBOX_EXCLUDED === undefined) return [];
+  let v;
+  try { v = JSON.parse(env.MINA_SANDBOX_EXCLUDED); } catch { throw new Error('mina sandbox: invalid MINA_SANDBOX_EXCLUDED'); }
+  if (!Array.isArray(v) || v.some((e) => typeof e?.path !== 'string' || !e.path.startsWith('/') || !DIGITS.test(e.dev) || !DIGITS.test(e.ino)))
+    throw new Error('mina sandbox: invalid MINA_SANDBOX_EXCLUDED');
+  return v.map(({ path, dev, ino }) => ({ path, dev, ino }));
 }
 
 // Read access the owner grants during a session (mina_sandbox_request in extensions/sandbox): the rules of --sandbox-read
@@ -524,7 +556,7 @@ export function sandboxSettingsFromEnv(env = process.env, { cwd = process.cwd() 
   const project = env.MINA_SANDBOX_PROJECT || cwd;
   return { cwd, project, writable: env.MINA_SANDBOX_WRITE === undefined ? [project] : listEnv(env, 'MINA_SANDBOX_WRITE'),
     readable: listEnv(env, 'MINA_SANDBOX_READ'), hidden: listEnv(env, 'MINA_SANDBOX_HIDE'),
-    exposed: listEnv(env, 'MINA_SANDBOX_EXPOSE'), readOnly: listEnv(env, 'MINA_SANDBOX_READONLY'), network };
+    exposed: listEnv(env, 'MINA_SANDBOX_EXPOSE'), readOnly: listEnv(env, 'MINA_SANDBOX_READONLY'), excluded: excludedFromEnv(env), network };
 }
 
 // Every worker has an empty root. /usr is trusted OS/runtime software, not a host
@@ -533,7 +565,7 @@ export function sandboxSettingsFromEnv(env = process.env, { cwd = process.cwd() 
 // The roots of a worker, validated: the same rules for the bwrap mounts (innerArgs) and the macOS Seatbelt profile
 // (sandbox/macos/profile.mjs). `egress` is the proxy endpoint: a Unix socket on Linux, a TCP port on macOS.
 export function workerRoots({ cwd, project = cwd, writable = [project], readable = [], hidden = [], exposed = [], readOnly = [],
-  network = 'offline', egress = null, env = process.env }) {
+  excluded = [], network = 'offline', egress = null, env = process.env }) {
   if (!NETWORK_LEVELS.includes(network)) throw new Error('mina sandbox: invalid network level');
   if (network !== 'offline' && !egress) throw new Error(`mina sandbox: ${network} network needs the egress proxy`);
   if (!cwd || !project) throw new Error('mina sandbox: cwd and project required');
@@ -552,12 +584,36 @@ export function workerRoots({ cwd, project = cwd, writable = [project], readable
   const visible = [...writes, ...reads];
   const targets = [...new Set(hidden.filter(existsSync).map(canonical))]
     .filter((p) => visible.some((r) => contains(r, p)));
-  return { writes, reads, hidden: targets, exposed: [...new Set(exposed.filter(existsSync).map(canonical))], readOnly: [...new Set(readOnly.filter(existsSync).map(canonical))] };
+  const shown = [...new Set(exposed.filter(existsSync).map(canonical))];
+  // A folder that the launch checks left out must still be the same folder, masked, with nothing shown inside it.
+  // Otherwise its unchecked contents (a socket of a host service) could be reachable: no worker starts. Fail closed.
+  for (const e of excluded) {
+    let st = null;
+    try { st = lstatSync(e.path, { bigint: true }); } catch { /* gone */ }
+    if (!st?.isDirectory() || String(st.dev) !== e.dev || String(st.ino) !== e.ino || !targets.includes(e.path)
+      || [...visible, ...shown].some((r) => contains(e.path, r))) {
+      throw new Error(`mina sandbox: the hidden folder ${e.path} changed after Mina started (moved, replaced, or no longer hidden). `
+        + 'Mina did not check its contents, so no worker starts. Restart Mina.');
+    }
+  }
+  // The parent folders of each hidden path in a writable root cannot be renamed by a worker (a mount point on Linux, a
+  // denied unlink on macOS). A rename would move the hidden contents to a path that is not masked at the next call.
+  const owner = (a) => {
+    const rs = visible.filter((r) => contains(r, a));
+    const depth = Math.max(...rs.map((r) => r.length));
+    return rs.some((r) => r.length === depth && reads.includes(r)) ? 'read' : 'write';
+  };
+  const pins = [...new Set(targets.flatMap((t) => {
+    const out = [];
+    for (let d = dirname(t); d !== dirname(d) && visible.some((r) => contains(r, d)); d = dirname(d)) out.push(d);
+    return out;
+  }))].filter((d) => !visible.includes(d) && owner(d) === 'write');
+  return { writes, reads, hidden: targets, pins, exposed: shown, readOnly: [...new Set(readOnly.filter(existsSync).map(canonical))] };
 }
 
 export function innerArgs({ cwd, project = cwd, writable = [project], readable = [], hidden = [], exposed = [], readOnly = [],
-  network = 'offline', egressSocket = null, env = process.env, protectedChecksSnapshot = null, projectionMounts = [] }) {
-  const { writes, reads, hidden: targets } = workerRoots({ cwd, project, writable, readable, hidden, exposed, readOnly, network, egress: egressSocket, env });
+  excluded = [], network = 'offline', egressSocket = null, env = process.env, protectedChecksSnapshot = null, projectionMounts = [] }) {
+  const { writes, reads, hidden: targets, pins } = workerRoots({ cwd, project, writable, readable, hidden, exposed, readOnly, excluded, network, egress: egressSocket, env });
   const a = ['--unshare-user', '--disable-userns', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-net',
     '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--hostname', 'mina-worker',
     '--ro-bind', '/usr', '/usr'];
@@ -578,7 +634,8 @@ export function innerArgs({ cwd, project = cwd, writable = [project], readable =
     '--ro-bind', process.execPath, '/run/mina-node', '--ro-bind', join(REPO, 'sandbox/worker.mjs'), '/run/mina-file-worker.mjs');
   // Parents before children, read-only overrides last. Distinct bind mounts prevent
   // link(2) from importing an inode from a read-only data root into a write root.
-  const mounts = [...writes.map((p) => [p, '--bind']), ...reads.map((p) => [p, '--ro-bind'])]
+  // A pinned parent of a hidden path is mounted on itself, in depth order, so a deeper read-only root stays read-only.
+  const mounts = [...writes.map((p) => [p, '--bind']), ...pins.map((p) => [p, '--bind']), ...reads.map((p) => [p, '--ro-bind'])]
     .sort((a, b) => a[0].split('/').length - b[0].split('/').length || (a[1] === '--ro-bind' ? 1 : -1));
   for (const [p, flag] of mounts) a.push(flag, p, p);
   a.push(...projectionMounts);

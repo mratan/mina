@@ -425,6 +425,10 @@ Put permanent sandbox settings in `~/.config/mina/sandbox.json`:
 
 `MINA_SANDBOX_CONFIG` selects a different file.
 
+`hide` masks paths in the commands and file tools of the agent and its subagents.
+A project folder that holds the Unix sockets of a service, for example `deploy/run`, stops the launch. On Linux, if you hide that folder, the launch continues, and no command can reach those sockets.
+See [hidden folders](sandbox.md#hidden-folders).
+
 ### Limits and instances
 
 Each launch of Mina is an instance with its own systemd scope (on macOS: its own launchd jobs, see [macOS](macos.md#differences-from-linux)). These limits apply to the full instance:

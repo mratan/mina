@@ -266,8 +266,11 @@ export function otherExtensions(env, cwd, user, projects = []) {
 export function checkWorkerRoots(box, p, env = process.env) {
   const config = dirname(box.config || join(homedir(), '.config', 'mina', 'sandbox.json'));
   const hostState = env.MINA_HOST_STATE || join(homedir(), '.local', 'state', 'mina', 'hostd');
+  // Hidden folders that no worker can reach are left out of the scans; each worker call checks them again.
+  box.excluded = sandbox.hiddenExclusions(box);
+  const excluded = box.excluded.map((e) => e.path);
   sandbox.validateWritableRoots(box.writable, { trustedRoots: [REPO, ...sandbox.defaultWritable(homedir(), env), instanceDirectory(env), artifactDirectory(env),
-    config, hostState], readable: box.readable, hidden: box.hidden });
+    config, hostState], readable: box.readable, hidden: box.hidden, excluded });
   sandbox.validateTrustedResources([
     ...['settings.json', 'models.json', 'auth.json', 'hot-compact.json'].map((name) => join(agentDir(env), name)),
     box.config, env.MINA_TUNING_FILE, env.PI_HOT_COMPACT_CONFIG, p.tuning?.file, userModelsDir(env),
@@ -275,15 +278,17 @@ export function checkWorkerRoots(box, p, env = process.env) {
     ...p.args.filter((v, i) => ['-e', '--extension', '--skill'].includes(p.args[i - 1]) && !v.startsWith('builtin:')),   // Pi's own code, not a file
   ], box.writable);
   const privateRoots = [agentDir(env), instanceDirectory(env), ...sandbox.claudeState(homedir(), env), config, hostState];
-  sandbox.validateReadableRoots(box.readable, { trustedRoots: privateRoots });
+  sandbox.validateReadableRoots(box.readable, { trustedRoots: privateRoots, excluded });
   return privateRoots;
 }
 
-// The worker settings as the variables that sandboxSettingsFromEnv reads.
+// The worker settings as the variables that sandboxSettingsFromEnv reads. Paths are the real paths of the launch, which the
+// launch checks saw: a symlink that a worker changes later does not move a root or a hidden path.
 export function workerVars(box) {
-  return { MINA_SANDBOX_PROJECT: box.project, MINA_SANDBOX_NET: box.network, MINA_SANDBOX_READ: JSON.stringify(box.readable ?? []),
-    MINA_SANDBOX_WRITE: JSON.stringify(box.writable), MINA_SANDBOX_HIDE: JSON.stringify(box.hidden), MINA_SANDBOX_EXPOSE: JSON.stringify(box.exposed ?? []),
-    MINA_SANDBOX_READONLY: JSON.stringify(box.readOnly ?? []) };
+  const real = (list) => JSON.stringify([...new Set((list ?? []).map(sandbox.realPath))]);
+  return { MINA_SANDBOX_PROJECT: sandbox.realPath(box.project), MINA_SANDBOX_NET: box.network, MINA_SANDBOX_READ: real(box.readable),
+    MINA_SANDBOX_WRITE: real(box.writable), MINA_SANDBOX_HIDE: real(box.hidden), MINA_SANDBOX_EXPOSE: real(box.exposed),
+    MINA_SANDBOX_READONLY: real(box.readOnly), MINA_SANDBOX_EXCLUDED: JSON.stringify(box.excluded ?? []) };
 }
 
 // Whether a sandbox worker starts with these settings: a real file operation (Linux), or the native helper (macOS, whose
@@ -563,6 +568,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       return 1;
     }
     runEnv.MINA_SANDBOX_PRIVATE = JSON.stringify(privateRoots); // read grants during the session use the same rule
+    runEnv.MINA_SANDBOX_EXCLUDED = JSON.stringify(p.sandbox.excluded);   // the hidden folders that the scan left out
     for (let i = 0; i < p.args.length; i++) {
       if (['-e', '--extension', '--skill'].includes(p.args[i])) {
         const path = p.args[++i];

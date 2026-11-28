@@ -88,7 +88,7 @@ The native helper `mina-instance` (`sandbox/macos/mina-instance.c`) is the progr
 ## The same as on Linux
 
 - A worker sees only the project, the folders that you declare, Mina's skills, and read-only system software (`/usr`, `/System`, the Command Line Tools, Xcode, Homebrew, `/usr/local`). Other files are refused.
-- Credentials stay hidden, also inside declared folders.
+- Credentials stay hidden, also inside declared folders. A worker cannot rename a hidden path or its parent folders: the profile denies their unlink ([hidden folders](sandbox.md#hidden-folders)). This rule is not tested on macOS yet. Unlike Linux, the startup scan does not leave out hidden folders.
 - A worker has no DNS, cannot reach a host loopback service or the LAN, and reaches the internet only through the egress proxy. `offline` gives no network.
 - A worker cannot signal or inspect a process outside its call. `ps`, `pgrep`, and `pkill` show only the processes of the call.
 - When a call ends, all its processes stop: background processes, `setsid`, and double forks too. A timeout or an abort stops them too.

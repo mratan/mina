@@ -20,7 +20,7 @@ const EGRESS = Symbol.for('mina:worker-egress');
 export const MODES = Object.freeze(['sandbox', 'host']);
 // The variables a worker overlay may set: the worker settings of sandboxSettingsFromEnv, and the worker home and output store.
 export const OVERLAY_KEYS = Object.freeze(['MINA_SANDBOX_PROJECT', 'MINA_SANDBOX_NET', 'MINA_SANDBOX_READ', 'MINA_SANDBOX_WRITE',
-  'MINA_SANDBOX_HIDE', 'MINA_SANDBOX_EXPOSE', 'MINA_SANDBOX_READONLY', 'MINA_WORKER_HOME', 'MINA_WORKER_OUTPUTS']);
+  'MINA_SANDBOX_HIDE', 'MINA_SANDBOX_EXPOSE', 'MINA_SANDBOX_READONLY', 'MINA_SANDBOX_EXCLUDED', 'MINA_WORKER_HOME', 'MINA_WORKER_OUTPUTS']);
 
 // The environment of the workers for an unsandboxed Pi: its own, with the overlay. Throws on a malformed overlay.
 function overlayEnv(env) {

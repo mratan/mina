@@ -173,8 +173,9 @@ export function workerProfile(roots, { network = 'offline', egressPort = null, h
   if (roots.hidden.length) b.add(`(deny file-read* file-write* ${b.subpaths(roots.hidden)})`);
   if (roots.exposed.length) b.add(`(allow file-read* file-map-executable ${b.subpaths(roots.exposed)})`, `(deny file-write* ${b.subpaths(roots.exposed)})`);
   if (runtime.length) b.add(`(allow file-read* file-map-executable ${b.subpaths(runtime.map(canonical))})`);
-  // A writable root cannot be renamed or deleted: a worker could otherwise put another folder at its path.
-  b.add(...writes.map((w) => `(deny file-write-unlink (require-all (literal ${b.param(w)}) (vnode-type DIRECTORY)))`));
+  // A writable root cannot be renamed or deleted: a worker could otherwise put another folder at its path. Neither can a
+  // parent folder of a hidden path (roots.pins): a rename would move the hidden contents to a path that is not denied.
+  b.add(...[...writes, ...(roots.pins ?? [])].map((w) => `(deny file-write-unlink (require-all (literal ${b.param(w)}) (vnode-type DIRECTORY)))`));
   // While a protected check runs, its folder cannot change, and neither it nor a parent folder can be renamed.
   for (const checks of [frozen ?? []].flat().map(canonical)) {
     b.add(`(deny file-write* ${b.subpaths([checks])})`);

@@ -9,6 +9,7 @@ import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
+import { createServer, connect } from 'node:net';
 import { ModelRuntime, ModelRegistry } from '@earendil-works/pi-coding-agent';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import delegates from '../extensions/delegates/index.js';
@@ -148,8 +149,9 @@ test('host mode: children run Pi\'s native tools with the operator\'s permission
 const SCALE = Math.max(1, Number(process.env.MINA_TEST_TIMEOUT_SCALE) || 1);
 // A Pi session through bin/mina.mjs, in JSON mode, on a scripted model. The parent starts one foreground child that runs
 // `command`; the parent and the child share the response queue. `wrap` puts the launcher in an outer command.
-function mina(args, { command = 'true', wrap = [], dryRun = false, settings = () => ({}) } = {}) {
+function mina(args, { command = 'true', wrap = [], dryRun = false, settings = () => ({}), sandboxConfig = () => ({}), prepare = () => {} } = {}) {
   const root = tmp('control'), cwd = tmp('cli-project'), agent = join(root, 'agent');
+  prepare(cwd);
   mkdirSync(agent);
   writeFileSync(join(agent, 'settings.json'), JSON.stringify(settings(root)));
   const plugin = join(root, 'provider.mjs');
@@ -164,7 +166,7 @@ export default function(pi) {
   const env = { ...process.env, PI_CODING_AGENT_DIR: agent, MINA_HOST: '0', MINA_SANDBOX_CONFIG: join(root, 'sandbox.json'),
     XDG_STATE_HOME: join(root, 'state'), XDG_CACHE_HOME: join(root, 'cache'), XDG_DATA_HOME: join(root, 'data'), MINA_CWD: cwd };
   delete env.MINA_SUBAGENTS; delete env.MINA_SANDBOX;
-  writeFileSync(env.MINA_SANDBOX_CONFIG, JSON.stringify({ network: 'offline', limits: { maxWallS: 30 * SCALE, memoryBytes: 1024 ** 3, maxProcesses: 256, cpuPercent: 100 } }));
+  writeFileSync(env.MINA_SANDBOX_CONFIG, JSON.stringify({ network: 'offline', limits: { maxWallS: 30 * SCALE, memoryBytes: 1024 ** 3, maxProcesses: 256, cpuPercent: 100 }, ...sandboxConfig(cwd) }));
   const argv = [...wrap, process.execPath, join(REPO, 'bin/mina.mjs'), ...(dryRun ? ['--mina-dry-run'] : []), '--full', '--model', 'mina-fixture/fixture', '-e', plugin, ...args, '--mode', 'json', '-p', 'Run the fixture.'];
   return new Promise((resolve) => {
     const child = execFile(argv[0], argv.slice(1), { cwd, env, timeout: 40_000 * SCALE, maxBuffer: 8 * 1024 ** 2 },
@@ -228,6 +230,41 @@ test('real launcher, --nosandbox beside pi-subagents: a request runs Mina\'s sub
     assert.deepEqual([d.dry.subagents.mode, d.dry.command.includes(join(REPO, 'extensions/delegates')), d.dry.command.includes('--no-extensions')], ['off', false, false]);
   } finally { d.close(); }
 });
+
+// A host service's runtime folder in the project, with a listening Unix socket (docs/sandbox.md "Hidden folders"). Hidden
+// in sandbox.json, it no longer stops the launch, and the child's worker cannot reach the socket; not hidden, the launch
+// checks refuse the project's workers, as before.
+for (const [name, flags, skip] of [['sandboxed Mina', [], needsLauncher], ['--nosandbox', ['--nosandbox', '--subagents', 'sandbox'], needsSandbox]]) {
+  test(`real launcher, ${name}: a hidden folder with a listening socket; the child cannot reach it`, { skip }, async () => {
+    const server = createServer((c) => { c.on('error', () => {}); c.end('SERVICE'); });
+    const prepare = (cwd) => { mkdirSync(join(cwd, 'deploy', 'run'), { recursive: true }); return new Promise((r) => server.listen(join(cwd, 'deploy', 'run', 'live.sock'), r)); };
+    let ready;
+    const node = process.platform === 'darwin' ? process.execPath : '/run/mina-node';
+    const command = `${node} -e 'const c=require("net").connect("deploy/run/live.sock");c.on("connect",()=>{require("fs").writeFileSync("child.txt","CONNECTED");c.destroy()});c.on("error",(e)=>require("fs").writeFileSync("child.txt",e.code))'`;
+    try {
+      const r = await mina(flags, { command, prepare: (cwd) => { ready = prepare(cwd); }, sandboxConfig: (cwd) => ({ hide: [join(cwd, 'deploy', 'run')] }) });
+      await ready;
+      try {
+        assert.equal(r.error, null, `${r.stderr}\n${r.stdout.slice(-4000)}`);
+        assert.equal(readFileSync(join(r.cwd, 'child.txt'), 'utf8'), 'ENOENT');
+        // The service listened the whole time: the host reaches it at that path.
+        const host = await new Promise((res) => { const c = connect(join(r.cwd, 'deploy', 'run', 'live.sock')); let d = '';
+          c.on('data', (x) => { d += x; }); c.on('end', () => res(d)); c.on('error', (e) => res(e.code)); });
+        assert.equal(host, 'SERVICE');
+        assert.equal(execution(r.stdout).at(-1).mode, 'sandbox');
+      } finally { r.close(); }
+      server.close();
+      const plain = createServer();
+      let up;
+      const refused = await mina(flags, { prepare: (cwd) => { mkdirSync(join(cwd, 'deploy', 'run'), { recursive: true }); up = new Promise((res) => plain.listen(join(cwd, 'deploy', 'run', 'live.sock'), res)); } });
+      await up;
+      try {
+        assert.notEqual(refused.code, 0);
+        assert.match(refused.stderr, /Unix socket in declared root.*live\.sock/);
+      } finally { refused.close(); plain.close(); }
+    } finally { server.close(); }
+  });
+}
 
 // A machine whose sandbox does not work: bubblewrap is installed, but an outer bwrap with --disable-userns forbids the
 // namespaces it needs. On a machine without bubblewrap the launcher runs directly.

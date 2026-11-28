@@ -67,6 +67,43 @@ The scan also refuses a repository that uses git data from a folder that the san
 This scan runs once at startup, not before each tool call. Changes that trusted host processes make later are outside this scan.
 A read-only data mount cannot give an outside inode to a separate writable mount through `link(2)`.
 
+### Hidden folders
+
+The paths in the `hide` list of `sandbox.json` (and the built-in credential paths) are masked in each worker.
+On Linux, a hidden folder is an empty read-only tmpfs, and a hidden file is `/dev/null`. On macOS, the profile denies them.
+
+The startup scan checks what a worker can reach. It leaves out a hidden folder only when all of these are true:
+
+- The folder exists, and it is strictly inside a folder of the launch (the project, or a read or write folder).
+- No folder of the launch and no exposed path (Mina's skills, Pi's docs) is inside it.
+
+Thus a folder of the project that holds the sockets of a host service (for example `deploy/run`) does not stop the launch when you hide it.
+The scan still refuses each socket, special file, and hard link at each path that a worker can reach.
+For example, another name of a hidden socket outside the hidden folder stops the launch.
+A hard link between two files in the hidden folder is accepted: no worker can change those files.
+A hard link from the hidden folder to a visible path in a writable folder is refused at the visible path. In a read-only folder, it is accepted, because the worker cannot change the file there.
+A hidden file, a hidden folder of the launch, or a hidden folder that shows something inside it is scanned as before.
+Read grants during a session scan all of the granted folder, also its hidden folders.
+On macOS, the scan does not leave out hidden folders yet, so their sockets stop the launch as before. Mina has not yet tested on a Mac whether a worker can use `link(2)` or `clonefile(2)` to copy a file out of a folder that the profile denies.
+
+These rules keep a hidden folder hidden when files change:
+
+- The launch records the real path, the device, and the inode of each folder that the scan left out.
+  Before each worker call, the folder must be the same folder at the same path, still hidden, with nothing shown inside it.
+  If not, for example after a move or a replacement, no worker starts until you restart Mina.
+- A worker cannot rename the parent folders of a hidden path in a writable folder, or the hidden path itself.
+  On Linux, each one is a separate mount point in the worker (`EBUSY`). On macOS, the profile denies their unlink.
+  Without this rule, a rename of a parent folder would move the hidden contents to a path that the next call does not mask.
+  This applies to all hidden paths, also to the built-in credential paths.
+- The roots and the hidden paths of the workers are the real paths at the launch. If a worker changes a symlink later, the change does not move a root or a hidden path.
+- A trusted host process that moves a hidden folder during a worker call is outside this guarantee, as for the scan.
+  Host workloads (`mina_host`) count as such processes: they do not get these pins, and they can read the whole host. After such a move, the next worker call refuses.
+
+A pinned parent folder is a mount point in the worker. This changes some file operations in that folder:
+
+- A rename or a hard link between the pinned folder and another folder fails with `EXDEV`. `mv` copies the file instead. `git mv`, Python's `os.rename`, and tools that move a file atomically fail.
+- The pinned folder itself cannot be removed or renamed (`EBUSY`), for example by a `git checkout` that deletes it.
+
 ### Network
 
 - `open` (the default) permits public HTTP and HTTPS through the egress proxy. Raw access to the host or the LAN is not available.

@@ -136,6 +136,23 @@ These rules apply to the installation:
 - To develop Mina with Mina, run an installed copy and edit a separate checkout.
 
 If bubblewrap or the systemd user session is missing (on macOS: the native helpers), Mina refuses to start. There is no fallback without the sandbox.
+On Linux, Mina also starts a test worker inside the outer layer at launch. If it cannot start, Mina refuses to start rather than open a session in which every tool call fails.
+
+### Ubuntu AppArmor
+
+Ubuntu (23.10 and newer, with `kernel.apparmor_restrict_unprivileged_userns=1`) loads `bwrap-userns-restrict`. It gives each process that `/usr/bin/bwrap` starts the `unpriv_bwrap` profile, which denies every capability. Mina's sandbox nests: Pi runs in the outer layer and each tool call in an inner worker, so the inner bubblewrap fails with `No permissions to create a new namespace` (`apparmor="DENIED" profile="unpriv_bwrap" capname="sys_admin"` in the kernel log).
+
+The fix is a root-owned copy of bubblewrap for the outer layer, with its own profile (`contrib/apparmor/mina-bwrap`):
+
+```sh
+sudo bash contrib/apparmor/install-mina-bwrap.sh install   # also: status, remove
+```
+
+- The script copies `/usr/bin/bwrap` to `/usr/local/bin/mina-bwrap` (root, mode 0750, your primary group), loads the profile, and tests nesting as you.
+- Mina uses `/usr/local/bin/mina-bwrap` for the outer layer only when it and each folder above it are owned by root and writable by no one else. Otherwise it uses `/usr/bin/bwrap`.
+- The inner workers always use `/usr/bin/bwrap`, with `--disable-userns` and `--cap-drop ALL`: the model's commands cannot create namespaces or hold capabilities.
+- The profile lets Pi (the trusted controller) create user namespaces. It does not change the machine-wide setting or any other program.
+- After a bubblewrap package update, rerun `install`. Mina warns when the two versions differ.
 `--nosandbox` leaves this boundary on purpose, and it also turns off the local limits.
 The tools of subagents then still run in sandbox workers, unless you give `--subagents host` ([delegation](delegation.md#where-children-run)).
 Those workers confine the tool calls of subagents. They are not a boundary for the session.

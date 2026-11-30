@@ -1,0 +1,22 @@
+# AppArmor profile for the outer layer of a sandboxed Mina (docs/sandbox.md#ubuntu-apparmor).
+#
+# Ubuntu's bwrap-userns-restrict gives every child of /usr/bin/bwrap the unpriv_bwrap profile, which denies all
+# capabilities, so bubblewrap cannot start inside bubblewrap. Mina's sandbox nests: the outer layer holds Pi, and each
+# tool call runs in an inner worker. This profile attaches only to a root-owned copy of bwrap that Mina uses for the
+# outer layer. It allows that copy to create a user namespace and leaves its children (Pi) without the capability
+# denial, so Pi can start the inner workers. The inner workers use /usr/bin/bwrap with --disable-userns and
+# --cap-drop ALL: the model's commands cannot create a namespace or hold a capability. Which AppArmor label they carry
+# depends on the kernel's no_new_privs rules; install-mina-bwrap.sh status prints it.
+#
+# Install with contrib/apparmor/install-mina-bwrap.sh, which restricts execution of the copy to one user.
+
+abi <abi/5.0>,
+
+include <tunables/global>
+
+profile mina-bwrap /usr/local/bin/mina-bwrap flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/mina-bwrap>
+}

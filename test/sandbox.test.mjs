@@ -601,3 +601,28 @@ test('real worker: a read grant applies to the next command without a restart', 
   const write = await runWorker(['/bin/bash', '-c', `{ echo x > ${join(data, 'new')}; } 2>&1; echo rc=$?`], { cwd: project, env, network: 'offline', timeout: 10 });
   assert.match(write.stdout.toString(), MACOS ? /Operation not permitted[^]*rc=1/ : /Read-only file system[^]*rc=1/);                      // and read-only
 });
+
+test('outer bubblewrap: only a root-owned copy under root-owned folders replaces /usr/bin/bwrap', async () => {
+  const { rootOwnedExecutable, outerBwrapPath, BWRAP_PATH } = await import('../sandbox/sandbox.mjs');
+  const dir = (uid = 0, mode = 0o755) => ({ isDirectory: () => true, isFile: () => false, uid, mode });
+  const file = (uid = 0, mode = 0o750) => ({ isDirectory: () => false, isFile: () => true, uid, mode });
+  const fake = (over = {}) => (p) => {
+    if (p in over) { if (over[p] === null) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return over[p]; }
+    return p === '/usr/local/bin/mina-bwrap' ? file() : dir();
+  };
+  assert.equal(rootOwnedExecutable('/usr/local/bin/mina-bwrap', { lstat: fake() }), true);
+  assert.equal(outerBwrapPath({ lstat: fake() }), '/usr/local/bin/mina-bwrap');
+  for (const over of [
+    { '/usr/local/bin/mina-bwrap': null },                                   // not installed
+    { '/usr/local/bin/mina-bwrap': file(1000) },                             // owned by a user
+    { '/usr/local/bin/mina-bwrap': file(0, 0o770) },                         // group-writable
+    { '/usr/local/bin/mina-bwrap': file(0, 0o644) },                         // not executable
+    { '/usr/local/bin/mina-bwrap': { ...file(), isFile: () => false } },     // a symlink
+    { '/usr/local/bin': dir(1000) },                                         // a user's folder
+    { '/usr/local': dir(0, 0o777) },                                         // a world-writable folder above
+  ]) {
+    assert.equal(rootOwnedExecutable('/usr/local/bin/mina-bwrap', { lstat: fake(over) }), false, JSON.stringify(Object.keys(over)));
+    assert.equal(outerBwrapPath({ lstat: fake(over) }), BWRAP_PATH);
+  }
+  assert.equal(rootOwnedExecutable('relative/mina-bwrap', { lstat: fake() }), false);
+});

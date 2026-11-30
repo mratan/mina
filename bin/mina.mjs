@@ -609,6 +609,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     host = null;
   }
   Object.assign(runEnv, hostEnv(host, { sandboxed: !!p.sandbox, env }));
+  let outer = null, nesting = null;
   if (p.sandbox) {
     const problem = sandbox.projectProblem(p.sandbox.project);
     if (problem) { process.stderr.write(`mina: sandbox: ${problem}\n`); return 2; }
@@ -617,14 +618,29 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       if (problem) { process.stderr.write(`mina: sandbox: ${problem}\n`); return 2; }
     } else {
       if (!sandbox.bwrapAvailable()) { process.stderr.write('mina: sandbox: bubblewrap (bwrap) is required; install it, or run mina --nosandbox\n'); return 2; }
-      command = [sandbox.BWRAP_PATH, ...sandbox.outerArgs(p.sandbox, { env: runEnv, host: host?.grantFile ? host : null }), '--', ...command];
+      outer = sandbox.outerBwrapPath();
+      // Every tool call runs in an inner worker: a session whose workers cannot start would fail each call. Refuse it.
+      nesting = sandbox.nestingProblem(outer);
+      if (nesting && !p.dryRun) {
+        process.stderr.write(`mina: sandbox: a worker cannot start inside the sandbox (${nesting}).\n`
+          + (outer === sandbox.BWRAP_PATH
+            ? `mina: on Ubuntu, AppArmor (bwrap-userns-restrict) refuses bubblewrap inside bubblewrap. Install the outer-layer profile: sudo bash ${join(REPO, 'contrib/apparmor/install-mina-bwrap.sh')} install (docs/sandbox.md#ubuntu-apparmor), or run mina --nosandbox.\n`
+            : `mina: ${outer} is installed but nesting still fails; check its AppArmor profile (sudo aa-status, journalctl -k | grep apparmor), or run mina --nosandbox.\n`)
+          + 'Mina did not start.\n');
+        return 2;
+      }
+      if (outer !== sandbox.BWRAP_PATH && sandbox.bwrapVersion(outer) !== sandbox.bwrapVersion(sandbox.BWRAP_PATH)) {
+        process.stderr.write(`mina: sandbox: ${outer} (${sandbox.bwrapVersion(outer)}) differs from ${sandbox.BWRAP_PATH} (${sandbox.bwrapVersion(sandbox.BWRAP_PATH)}); after a bubblewrap update run: sudo bash ${join(REPO, 'contrib/apparmor/install-mina-bwrap.sh')} install\n`);
+      }
+      command = [outer, ...sandbox.outerArgs(p.sandbox, { env: runEnv, host: host?.grantFile ? host : null }), '--', ...command];
     }
   }
   Object.assign(runEnv, researchEnv(env));
   if (instance && !sandbox.MACOS) command = scopeCommand(instance, command);
   if (p.dryRun) {
     process.stdout.write(`${JSON.stringify({ mode: p.mode, model: p.model, model_source: p.modelSource, tuning: p.tuning?.file ?? null,
-      sandbox: p.sandbox ? { project: p.sandbox.project, network: p.sandbox.network, writable: p.sandbox.writable, hidden: p.sandbox.hidden.length, config: p.sandbox.config } : 'off',
+      sandbox: p.sandbox ? { project: p.sandbox.project, network: p.sandbox.network, writable: p.sandbox.writable, hidden: p.sandbox.hidden.length, config: p.sandbox.config,
+        ...(outer ? { outer, workers: nesting ? `cannot start: ${nesting}` : 'ok' } : {}) } : 'off',
       subagents: p.subagents.mode === 'off' ? { mode: 'off', reason: p.subagents.reason }
         : { mode: p.subagents.mode, confinement: p.subagents.mode === 'host' ? 'none' : sandbox.MACOS ? 'seatbelt' : 'bubblewrap',
           ...(workers ? { project: workers.project, network: workers.network, writable: workers.writable } : {}),

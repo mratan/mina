@@ -146,6 +146,45 @@ export function projectProblem(project, home = homedir()) {
 
 export const BWRAP_PATH = existsSync('/usr/bin/bwrap') ? '/usr/bin/bwrap' : '/bin/bwrap';
 export const bwrapAvailable = () => spawnSync(BWRAP_PATH, ['--version'], { env: { PATH: '/usr/bin:/bin' } }).status === 0;
+
+// The outer layer of a sandboxed Pi (Linux). Ubuntu's bwrap-userns-restrict AppArmor policy gives the children of
+// /usr/bin/bwrap no capabilities, so the inner workers cannot start under it: nesting is refused. A root-owned copy at
+// OUTER_BWRAP_CANDIDATE with its own profile (contrib/apparmor, docs/sandbox.md#ubuntu-apparmor) starts the outer layer
+// when it exists and only root can change it. The inner workers always use BWRAP_PATH, under the distribution's policy.
+export const OUTER_BWRAP_CANDIDATE = '/usr/local/bin/mina-bwrap';
+// True when path and each folder above it are owned by root and writable by no one else, and path is a regular
+// executable file (not a symlink): a user process cannot swap the binary that the AppArmor profile attaches to.
+export function rootOwnedExecutable(path, { lstat = lstatSync } = {}) {
+  if (!isAbsolute(path)) return false;
+  let st;
+  try { st = lstat(path); } catch { return false; }
+  if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) || !(st.mode & 0o111)) return false;
+  for (let dir = dirname(path); ; dir = dirname(dir)) {
+    let d;
+    try { d = lstat(dir); } catch { return false; }
+    if (!d.isDirectory() || d.uid !== 0 || (d.mode & 0o022)) return false;
+    if (dir === '/') return true;
+  }
+}
+export function outerBwrapPath({ candidate = OUTER_BWRAP_CANDIDATE, lstat = lstatSync } = {}) {
+  return rootOwnedExecutable(candidate, { lstat }) ? candidate : BWRAP_PATH;
+}
+// Whether an inner worker can start inside the outer layer: null, or the reason (first line of bwrap's error).
+// The probe uses the namespace flags of innerArgs, so it fails where a real worker would.
+export function nestingProblem(outer = outerBwrapPath()) {
+  const env = { PATH: '/usr/bin:/bin' };
+  const base = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp'];
+  const inner = [BWRAP_PATH, '--unshare-user', '--disable-userns', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-net',
+    '--cap-drop', 'ALL', '--new-session', '--die-with-parent', ...base, '--', '/bin/true'];
+  const r = spawnSync(outer, [...base, '--die-with-parent', '--', ...inner], { env, encoding: 'utf8', timeout: 20000 });
+  if (r.status === 0) return null;
+  return (r.error?.message || r.stderr || `exit ${r.status}`).trim().split('\n')[0].slice(0, 300);
+}
+// The bwrap version of a binary, or null.
+export const bwrapVersion = (path) => {
+  const r = spawnSync(path, ['--version'], { env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : null;
+};
 // Whether workers can start: bwrap on Linux; on macOS the native helper and the supervisor of this instance.
 export function sandboxAvailable(env = process.env) {
   if (!MACOS) return bwrapAvailable();

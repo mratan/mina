@@ -25,7 +25,7 @@ Mina supports these systems:
 
 | System | Requirements |
 |---|---|
-| Linux | A systemd user session, cgroup v2, and [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) |
+| Linux | A systemd user session, cgroup v2, and [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`). On Ubuntu, also a one-time AppArmor setup with `sudo` (step 1). |
 | macOS | macOS 27 "Golden Gate", version 27.2 or later, on Apple silicon, with the Command Line Tools (`xcode-select --install`) |
 
 The core requires Node.js 22 or newer on Linux, or Node.js 24 or newer on macOS.
@@ -61,6 +61,18 @@ On macOS, build the sandbox helpers:
 ```bash
 npm run macos:helpers
 ```
+
+On Ubuntu, install the AppArmor profile for the outer layer of the sandbox:
+
+```bash
+sudo bash contrib/apparmor/install-mina-bwrap.sh install
+```
+
+Ubuntu's AppArmor policy does not let bubblewrap start inside bubblewrap. Mina's sandbox needs this, because each tool call runs in a worker inside the sandbox of Pi.
+The script installs a root-owned copy of bubblewrap, `/usr/local/bin/mina-bwrap`, with its own profile. Only the outer layer uses it.
+Run `install` again after each bubblewrap package update. Mina warns when the two versions differ.
+Without this setup, a sandboxed Mina on Ubuntu refuses to start and prints this command. The other tested distributions (Arch, CachyOS, Debian 13) need no setup.
+See [Ubuntu AppArmor](docs/sandbox.md#ubuntu-apparmor) for what the profile permits.
 
 Put `mina` on your PATH:
 
@@ -517,6 +529,7 @@ npm run test:e2e     # Live sessions and network checks, using signed-in models
 ```
 
 Tests that require bubblewrap, user namespaces, or a systemd user session skip without those facilities.
+On Ubuntu, the tests of the real launcher fail until the AppArmor profile is installed ([Ubuntu AppArmor](docs/sandbox.md#ubuntu-apparmor)).
 On slow hosts, `MINA_TEST_TIMEOUT_SCALE=3` extends timeouts for tests that use the real launcher.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for broker tests and development procedures.
 

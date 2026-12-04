@@ -57,6 +57,8 @@ Mina then loads only its own explicit layers, and in `--full` mode also your glo
 
 1. The launcher makes a new instance ID and a systemd scope for the instance. The scope holds the CPU, memory, and process limits.
 2. Pi runs as the trusted controller inside an outer bubblewrap layer. This layer has a read-only root and a private `/tmp` and runtime folder.
+   On Ubuntu, the outer layer uses a root-owned copy of bubblewrap with its own AppArmor profile, so that the workers can start inside it ([Ubuntu AppArmor](sandbox.md#ubuntu-apparmor)).
+   Before Pi starts, the launcher tests that a worker can start in the outer layer. If it cannot, Mina refuses to start.
 3. Each command and file operation of the agent runs in a new worker. The worker is a second bubblewrap namespace that contains only the project, the declared folders, and read-only system software.
 4. The workers reach the network only through an egress proxy that the controller runs (`lib/egress-proxy.mjs`). The proxy refuses private, LAN, and loopback addresses.
 5. The research tools run in the controller. The literature servers run in their own bubblewrap sandboxes, each behind its own proxy.

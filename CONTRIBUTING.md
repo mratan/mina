@@ -30,6 +30,7 @@ Mina is Pi with layers on top. Each change must keep this rule:
 | `extensions/host/` | The `mina_host` client of the host broker. |
 | `extensions/identity/`, `extensions/footer/`, `extensions/codex-usage/` | The identity prompt section, the footer, and the plan limits. |
 | `sandbox/` | The sandbox rules (`sandbox.mjs`), the worker and its client, project file access for trusted code, and the protected check runner. |
+| `contrib/apparmor/` | The AppArmor profile and install script for the outer layer of the sandbox on Ubuntu (`mina-bwrap`). |
 | `lib/` | Shared modules: the instance scope, model tuning, the egress proxy and network bridge, dialogs, question receipts, retained tool results, skill resolution, and the literature tool wrappers. |
 | `adapters/pi-research-search/` | `research_search` and `web_fetch`, a small fork of `@bytetrue/pi-web-search` ([attribution](adapters/pi-research-search/ATTRIBUTION.md)). `pristine/` holds the unmodified upstream files. |
 | `adapters/pi-literature-broker/` | The schemas of the four literature broker tools. |
@@ -61,6 +62,7 @@ npm ci
 | `npm run test:e2e` | Real sessions with real models and research services. |
 
 Some tests need bubblewrap, user namespaces, or a systemd user session. Without them, these tests skip and tell you why.
+On Ubuntu, install the AppArmor profile first ([Ubuntu AppArmor](docs/sandbox.md#ubuntu-apparmor)). Without it, the tests of the real launcher fail: they do not skip.
 The broker tests use their own state and lock files. They do not touch a broker that is installed.
 
 On a slow host, set `MINA_TEST_TIMEOUT_SCALE` to make the timeouts of the real-launcher tests longer:

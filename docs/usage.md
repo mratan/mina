@@ -45,7 +45,7 @@ Pi's built-in `mcp`, `codemode`, `tool-search`, and `llama.cpp` extensions stay 
 
 | Item | What it does |
 |---|---|
-| `--mina-dry-run` | Shows the Pi command, the tuning file, the sandbox, and where the tools of subagents run. Pi does not start. |
+| `--mina-dry-run` | Shows the Pi command, the tuning file, the sandbox, and where the tools of subagents run. On Linux, it also shows the bubblewrap of the outer layer (`sandbox.outer`) and if a worker can start in it (`sandbox.workers`). Pi does not start. |
 | `--verbose` | Shows the instance ID, the local limits, and the stop command at startup. |
 | `mina install`, `remove`, `update`, `list`, `config`, `auth`, `mcp` | Pi's own subcommands. They run as in Pi. |
 | `mina status`, `mina status ID`, `mina stop ID` | Show and stop Mina instances ([the sandbox](#limits-and-instances)). |
@@ -607,6 +607,8 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 |---|---|
 | `the project folder ... is or contains your home folder` | Go to a specific project folder. |
 | `bubblewrap (bwrap) is required` | Install bubblewrap. |
+| `a worker cannot start inside the sandbox` (Linux) | On Ubuntu, run `sudo bash contrib/apparmor/install-mina-bwrap.sh install` in the Mina checkout ([Ubuntu AppArmor](sandbox.md#ubuntu-apparmor)). If the profile is installed, run the script with `status`. |
+| `/usr/local/bin/mina-bwrap (...) differs from /usr/bin/bwrap` (Ubuntu) | A bubblewrap update came after the setup. Run the install script with `install` again. |
 | `the macOS helper is not built` or `out of date` (macOS) | Run `npm run macos:helpers`. |
 | Mina starts on an unexpected model, or reports that a model is not found | Select a model with `--model` or `MINA_MODEL`, or set Pi's default model ([models](models.md#select-a-model)). |
 | The agent cannot write a file outside the project | Restart with `--sandbox-write PATH` for that specific folder. |

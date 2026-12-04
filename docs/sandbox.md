@@ -137,25 +137,45 @@ These rules apply to the installation:
 
 If bubblewrap or the systemd user session is missing (on macOS: the native helpers), Mina refuses to start. There is no fallback without the sandbox.
 On Linux, Mina also starts a test worker inside the outer layer at launch. If it cannot start, Mina refuses to start rather than open a session in which every tool call fails.
+`mina --mina-dry-run` shows the result of this test (`sandbox.workers`) and the bubblewrap of the outer layer (`sandbox.outer`).
+
+`--nosandbox` leaves this boundary on purpose, and it also turns off the local limits.
+The tools of subagents then still run in sandbox workers, unless you give `--subagents host` ([delegation](delegation.md#where-children-run)).
+Those workers confine the tool calls of subagents. They are not a boundary for the session.
 
 ### Ubuntu AppArmor
 
-Ubuntu (23.10 and newer, with `kernel.apparmor_restrict_unprivileged_userns=1`) loads `bwrap-userns-restrict`. It gives each process that `/usr/bin/bwrap` starts the `unpriv_bwrap` profile, which denies every capability. Mina's sandbox nests: Pi runs in the outer layer and each tool call in an inner worker, so the inner bubblewrap fails with `No permissions to create a new namespace` (`apparmor="DENIED" profile="unpriv_bwrap" capname="sys_admin"` in the kernel log).
+On Ubuntu, a sandboxed Mina needs a one-time setup with `sudo`. The other tested distributions (Arch, CachyOS, Debian 13) need no setup.
 
-The fix is a root-owned copy of bubblewrap for the outer layer, with its own profile (`contrib/apparmor/mina-bwrap`):
+Ubuntu's `apparmor` package installs the profile `bwrap-userns-restrict`. When `kernel.apparmor_restrict_unprivileged_userns` is 1, this profile gives each process that `/usr/bin/bwrap` starts the `unpriv_bwrap` profile, which denies every capability.
+Mina's sandbox nests: Pi runs in the outer layer and each tool call in an inner worker. Thus the inner bubblewrap fails with `No permissions to create a new namespace`.
+The kernel log shows `apparmor="DENIED" profile="unpriv_bwrap" capname="sys_admin"`.
+
+To see if your machine has this restriction:
+
+```sh
+cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns   # 1: restricted
+ls /etc/apparmor.d/bwrap-userns-restrict                    # present: the bwrap profile is installed
+```
+
+You do not have to check by hand. Without the setup, Mina refuses to start and prints the install command.
+
+The fix is a root-owned copy of bubblewrap for the outer layer, with its own profile (`contrib/apparmor/mina-bwrap`).
+Run the install script from the Mina checkout, as the user who runs Mina:
 
 ```sh
 sudo bash contrib/apparmor/install-mina-bwrap.sh install   # also: status, remove
 ```
 
-- The script copies `/usr/bin/bwrap` to `/usr/local/bin/mina-bwrap` (root, mode 0750, your primary group), loads the profile, and tests nesting as you.
+- The script copies `/usr/bin/bwrap` to `/usr/local/bin/mina-bwrap` (owner root, mode 0750, group: your primary group), loads the profile, and tests nesting as you.
+  Members of that group can also run the copy. On Ubuntu, your primary group is normally your own.
 - Mina uses `/usr/local/bin/mina-bwrap` for the outer layer only when it and each folder above it are owned by root and writable by no one else. Otherwise it uses `/usr/bin/bwrap`.
 - The inner workers always use `/usr/bin/bwrap`, with `--disable-userns` and `--cap-drop ALL`: the model's commands cannot create namespaces or hold capabilities.
 - The profile lets Pi (the trusted controller) create user namespaces. It does not change the machine-wide setting or any other program.
-- After a bubblewrap package update, rerun `install`. Mina warns when the two versions differ.
-`--nosandbox` leaves this boundary on purpose, and it also turns off the local limits.
-The tools of subagents then still run in sandbox workers, unless you give `--subagents host` ([delegation](delegation.md#where-children-run)).
-Those workers confine the tool calls of subagents. They are not a boundary for the session.
+- `status` shows the installed files, if the profile is loaded, if nesting works, and the AppArmor label of an inner worker.
+- After a bubblewrap package update, run `install` again. Mina warns at each launch while the two versions differ.
+- The script installs one copy, for the user who runs `sudo`. If you run it for a second user, the copy goes to the group of that user, and the first user loses access.
+- `remove` deletes the copy and the profile. A sandboxed Mina then refuses to start on that machine; `mina --nosandbox` still starts.
 
 ## Limits and local stop
 

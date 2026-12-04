@@ -55,6 +55,7 @@ Pi's built-in `mcp`, `codemode`, `tool-search`, and `llama.cpp` extensions stay 
 | `MINA_MODE=full\|fast\|lean` | The default mode. |
 | `MINA_SANDBOX=0` | The same as `--nosandbox`. |
 | `MINA_SUBAGENTS=sandbox\|host\|off` | The same as `--subagents` ([subagents](#subagents)). |
+| `MINA_MAX_SUBAGENTS=N` | The maximum number of subagents that run at the same time. The default is 8. |
 | `MINA_HOST=0` | Disables the host broker for this launch. |
 | `MINA_TUNING_FILE=path.json` | Replaces the tuning file of the model. |
 | `MINA_MODELS_DIR=folder` | The folder of your own tuning files. The default is `~/.config/mina/models/`. |
@@ -234,7 +235,7 @@ The agent can start subagents with the `Agent` tool.
 | `researcher` | Read-only and the research tools |
 | Your own type | Defined in `~/.pi/agent/agents/<type>.md` or `.pi/agents/<type>.md` |
 
-- A maximum of four subagents run at the same time.
+- A maximum of eight subagents run at the same time. Set `MINA_MAX_SUBAGENTS` to a positive integer to change this.
 - The number of subagents that one launch of Mina can start in total has no limit.
 - Each subagent has a maximum of 100 turns by default (200 at most).
 - By default, the tools of subagents run in sandbox workers, also with `--nosandbox`. They have no host access.

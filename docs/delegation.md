@@ -12,7 +12,7 @@ These rules prevent three problems that occur in practice:
 ## Where children run
 
 The tools of a child run in one of two modes. The launcher selects the mode (`--subagents`, or `MINA_SUBAGENTS`).
-The delegation itself does not change with the mode: records, receipts, turn limits, the limit of four running children,
+The delegation itself does not change with the mode: records, receipts, turn limits, the limit of running children (8 by default, `MINA_MAX_SUBAGENTS`),
 model selection, transcripts, steering, stops, and retries are the same in both modes.
 Only the tools of the child and the read of a project role file change (`extensions/delegates/execution.mjs`).
 
@@ -40,7 +40,7 @@ child also state the mode.
   snapshot. The parent can read, run or commit the files that a child writes, without a sandbox. Thus this mode confines
   the tool calls of each child. It is not a boundary for the session.
 - **Host.** The child has your permissions: it can read, write, and run all that you can, with your environment variables.
-  The tool list of a role (for example the read-only `independent` role), the turn limit, the limit of four children, and
+  The tool list of a role (for example the read-only `independent` role), the turn limit, the limit of running children, and
   the receipts are bookkeeping. They are not confinement.
 
 In all modes, a child has no `mina_host` grants, no compaction, no handoff, and no discovery of extensions or skills.
@@ -220,7 +220,7 @@ any reservation or request: unknown ids, a task superseding itself, and a direct
 supersedes B; or A→C→B→A). A plain retry of A without `supersedes` stays valid. A resumed child keeps its task and cannot
 supersede.
 
-A launch refused before its child record exists is not a child start, and it does not hold one of the four places for running children.
+A launch refused before its child record exists is not a child start, and it does not hold one of the places for running children.
 This covers an unknown role, an unreadable definition, an unknown model, an invalid `max_turns` and a missing required tool,
 and in each case no provider request is made. It also frees its task id.
 

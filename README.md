@@ -424,7 +424,7 @@ See [host operations](docs/usage.md#host-operations), [host setup](docs/host-pro
 ### Subagents
 
 The agent can delegate to general workers, read-only reviewers, and researchers.
-Up to four subagents run concurrently. The total number of launches has no limit.
+Up to eight subagents run concurrently; set `MINA_MAX_SUBAGENTS` to change this. The total number of launches has no limit.
 By default, the tools of subagents run in sandbox workers, also under `--nosandbox`, and they have no host access.
 Only `--nosandbox --subagents host` runs them on the host, with your permissions. Mina never selects host mode because the sandbox failed.
 Each receipt states where the child's tools ran.

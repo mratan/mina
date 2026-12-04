@@ -38,6 +38,15 @@ const OUTCOMES = new Map(Object.entries({ ok: 'ok', ok_partial_text: 'partial', 
 const own = (o, k) => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
 const PAPER_TOOLS = new Set(['paper_get', 'paper_resolve', 'literature_search', 'citation_expand']);
 const SAMPLES = 5, SAMPLE_CHARS = 200;
+// How many children may run at the same time in one instance. MINA_MAX_SUBAGENTS overrides it.
+export const DEFAULT_MAX_SUBAGENTS = 8;
+export function maxSubagents(env = process.env) {
+  const raw = env.MINA_MAX_SUBAGENTS?.trim();
+  if (!raw) return { limit: DEFAULT_MAX_SUBAGENTS };
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(n) || n < 1) return { limit: DEFAULT_MAX_SUBAGENTS, refusal: `MINA_MAX_SUBAGENTS must be a positive integer, not "${raw}".` };
+  return { limit: n };
+}
 const clip = (value, n) => clean(value).replace(/\s+/g, ' ').trim().slice(0, n);
 export function classifyToolResult(name, res, isError) {
   if (isError) return { outcome: 'error' };
@@ -145,6 +154,7 @@ function page(textValue, offset, maxChars) {
 export default function minaDelegates(pi, { env = process.env, transport = createTransport(env) } = {}) {
   const instance = env.MINA_INSTANCE_ID ?? `direct-${process.pid}`;
   const told = describeExecution(transport);
+  const { limit: maxChildren, refusal: limitRefusal } = maxSubagents(env);
   const agentDir = env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), '.pi', 'agent');
   let ledger = globalThis[KEY];
   if (!ledger || ledger.instance !== instance) globalThis[KEY] = ledger = { instance, admissions: 0, records: new Map() };
@@ -310,10 +320,11 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
   async function launch(args, ctx, onUpdate) {
     if (retired) throw new Error('This delegation runtime is retired.');
     if (transport.refusal) throw new Error(`${transport.refusal} No child was started and no model request was made.`);
+    if (limitRefusal) throw new Error(`${limitRefusal} No child was started and no model request was made.`);
     if (args.isolation && args.isolation !== 'off') throw new Error('Automatic worktree isolation is not supported. Assign separate files or prepare a worktree first.');
     const required = validateRequired(args);
     const live = [...records.values()].filter((r) => r.status === 'running');
-    if (live.length + (ledger.pending ?? 0) >= 4) throw new Error('Four children already run in this instance. Wait for one to finish.');
+    if (live.length + (ledger.pending ?? 0) >= maxChildren) throw new Error(`${maxChildren} children already run in this instance (the limit; MINA_MAX_SUBAGENTS sets it). Wait for one to finish.`);
     let r = args.resume && records.get(args.resume);
     if (args.resume && (!r || r.owner !== owner)) throw new Error('Cannot resume a historical child as live authority. Start a new child.');
     if (r?.status === 'running') throw new Error('Child still runs. Use steer_subagent.');
@@ -334,7 +345,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       let supersedes = validateTask(args, ctx);
       const taskId = args.task_id;
       if (taskId) taskBusy(taskId);
-      // Reserve before async definition loading so concurrent starts cannot evade the four-child limit or share a task. Any
+      // Reserve before async definition loading so concurrent starts cannot evade the running-child limit or share a task. Any
       // failure before the child record exists returns the admission (no child, no provider request) and frees the task id.
       // `admissions` counts child starts; it is not capped.
       ledger.admissions++;
@@ -584,7 +595,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
   const label = (id) => { const r = records.get(id); return r ? { type: clean(r.type), description: clean(r.description) } : null; };
 
   pi.registerTool({ name: 'Agent', label: 'Agent',
-    description: `Run delegate, independent, researcher, or a project/user role. ${told.tool} Four concurrent children. `
+    description: `Run delegate, independent, researcher, or a project/user role. ${told.tool} At most ${maxChildren} concurrent children. `
       + 'For literature or web research use subagent_type "researcher" or pass required_tools (for example ["literature_search","paper_get"]): a launch whose child would lack a required tool fails before any model request. '
       + 'The receipt lists the actual tools, tool receipts (counts by outcome) and a lifecycle status; completed means the child stopped, not that its task or evidence is complete. '
       + 'execution says where the child\'s tools ran (mode sandbox or host) and what confined them (confinement: bubblewrap, seatbelt or none). '

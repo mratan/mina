@@ -215,7 +215,7 @@ Use `mina_host` `workload_status` and `workload_stop` for these jobs. Their lock
 
 ### Subagents and outputs
 
-- The `Agent` tool permits four children at the same time. The total number of child starts has no limit.
+- The `Agent` tool permits eight children at the same time by default (`MINA_MAX_SUBAGENTS` changes this). The total number of child starts has no limit.
 - Each child has a fixed tool set, no host tool, and no resource discovery.
 - Each child has a limited number of turns, at most 200. A resume or a handoff does not reset this allowance.
 - Saved files, transcripts, partial reports, and errors stay separate.

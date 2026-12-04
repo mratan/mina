@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import delegates from '../extensions/delegates/index.js';
+import delegates, { maxSubagents, DEFAULT_MAX_SUBAGENTS } from '../extensions/delegates/index.js';
+import { createTransport } from '../extensions/delegates/execution.mjs';
 import { fixture, body, until, fauxAssistantMessage, fauxToolCall } from './delegates-fixture.mjs';
 import { needsSandbox } from './capabilities.mjs';
 
@@ -163,7 +164,30 @@ test('the Agent description tells the parent how to brief, what termination mean
   assert.match(d, /may disagree/);
   assert.match(d, /termination/);
   assert.match(d, /exit 0 is not a verified test pass/);
-  assert.match(d, /Four concurrent children/);
+  assert.match(d, /At most 8 concurrent children/);
   assert.doesNotMatch(d, /64 starts/);
   assert.ok(tools.get_subagent_result.parameters.properties.run_id);
+});
+
+test('MINA_MAX_SUBAGENTS sets the running-child limit; the default is 8 and a bad value refuses launches', async () => {
+  assert.equal(DEFAULT_MAX_SUBAGENTS, 8);
+  assert.deepEqual(maxSubagents({}), { limit: 8 });
+  assert.deepEqual(maxSubagents({ MINA_MAX_SUBAGENTS: ' 12 ' }), { limit: 12 });
+  for (const bad of ['0', '-1', '2.5', 'many', '1e3']) assert.match(maxSubagents({ MINA_MAX_SUBAGENTS: bad }).refusal, /positive integer/, bad);
+  const load = (env) => {
+    const tools = {};
+    delegates({ events: new EventEmitter(), registerTool: (t) => { tools[t.name] = t; }, on: () => {}, appendEntry: () => {} },
+      { env, transport: createTransport({ MINA_SUBAGENTS: 'host' }) });
+    return tools;
+  };
+  const instance = 'limit-probe-recovery';
+  const ledger = () => globalThis[Symbol.for('mina:delegates')];
+  const tools = load({ MINA_INSTANCE_ID: instance, MINA_MAX_SUBAGENTS: '2' });
+  assert.match(tools.Agent.description, /At most 2 concurrent children/);
+  ledger().pending = 2;   // two launches in flight hold both places
+  try {
+    await assert.rejects(tools.Agent.execute('c', { prompt: 'x', description: 'x' }, null, null, { cwd: '/' }), /2 children already run in this instance/);
+  } finally { ledger().pending = 0; }
+  const refused = load({ MINA_INSTANCE_ID: instance, MINA_MAX_SUBAGENTS: 'lots' });
+  await assert.rejects(refused.Agent.execute('c', { prompt: 'x', description: 'x' }, null, null, { cwd: '/' }), /MINA_MAX_SUBAGENTS must be a positive integer.*No child was started/);
 });

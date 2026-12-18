@@ -626,3 +626,45 @@ test('outer bubblewrap: only a root-owned copy under root-owned folders replaces
   }
   assert.equal(rootOwnedExecutable('relative/mina-bwrap', { lstat: fake() }), false);
 });
+
+test('a hard-linked file whose links are all writable names is accepted; a link outside, hidden or read-only is refused', async () => {
+  const { linkSync } = await import('node:fs');
+  const p = mkdtempSync(join(TMP, 'mina-links-')), outside = mkdtempSync(join(TMP, 'mina-links-out-')), other = mkdtempSync(join(TMP, 'mina-links-other-'));
+  try {
+    const refused = (n, ...paths) => (e) => {
+      assert.match(e.message, new RegExp(`writable hardlink: ${n} file`));
+      for (const x of paths) assert.ok(e.message.includes(`  ${x} (nlink=`), e.message);
+      return true;
+    };
+    // cargo: build-script-build and build_script_build-HASH in one folder; also two folders of the project, and two roots.
+    mkdirSync(join(p, 'build', 'x'), { recursive: true }); mkdirSync(join(p, 'deps'));
+    writeFileSync(join(p, 'build', 'x', 'build-script-build'), 'bin');
+    linkSync(join(p, 'build', 'x', 'build-script-build'), join(p, 'build', 'x', 'build_script_build-0123'));
+    linkSync(join(p, 'build', 'x', 'build-script-build'), join(p, 'deps', 'copy'));
+    writeFileSync(join(other, 'shared'), 's'); linkSync(join(other, 'shared'), join(p, 'shared'));
+    assert.equal(validateWritableRoots([p, other]), true);
+    // Without the second root, its link is outside: only the name in the project is reported.
+    assert.throws(() => validateWritableRoots([p]), refused(1, join(p, 'shared')));
+    rmSync(join(p, 'shared'));
+    // A third link outside: every name in the project is refused.
+    linkSync(join(p, 'deps', 'copy'), join(outside, 'escape'));
+    assert.throws(() => validateWritableRoots([p]), refused(3, join(p, 'deps', 'copy')));
+    // A root inside another root does not count the same names twice.
+    assert.throws(() => validateWritableRoots([p, join(p, 'build')]), refused(3));
+    rmSync(join(outside, 'escape'));
+    assert.equal(validateWritableRoots([p, join(p, 'build')]), true);
+    // A hidden name (a file, or a folder that the scan does not leave out) is not writable: a visible link would show it.
+    mkdirSync(join(p, 'conf'));
+    writeFileSync(join(p, 'conf', 'key'), 'KEY'); linkSync(join(p, 'conf', 'key'), join(p, 'key-copy'));
+    assert.equal(validateWritableRoots([p]), true);
+    assert.throws(() => validateWritableRoots([p], { hidden: [join(p, 'conf', 'key')] }), refused(2, join(p, 'key-copy')));
+    assert.throws(() => validateWritableRoots([p], { hidden: [join(p, 'conf')] }), refused(2, join(p, 'key-copy')));
+    // A read-only name in a writable root (a read root inside it, the same path as a read root, readOnly, exposed).
+    for (const opt of [{ readable: [join(p, 'conf')] }, { readOnly: [join(p, 'conf', 'key')] }, { exposed: [join(p, 'conf')] }])
+      assert.throws(() => validateWritableRoots([p], opt), refused(2, join(p, 'key-copy')), JSON.stringify(opt));
+    assert.throws(() => validateWritableRoots([p], { readable: [p] }), refused(5, join(p, 'key-copy')));
+    // A writable root inside a read root: its names are writable.
+    mkdirSync(join(p, 'w')); writeFileSync(join(p, 'w', 'a'), 'a'); linkSync(join(p, 'w', 'a'), join(p, 'w', 'b'));
+    assert.equal(validateWritableRoots([join(p, 'w')], { readable: [p] }), true);
+  } finally { for (const d of [p, outside, other]) rmSync(d, { recursive: true, force: true }); }
+});

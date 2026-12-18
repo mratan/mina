@@ -62,6 +62,7 @@ Each worker has only these items:
 - A fixed list of environment variables, without credentials or execution hooks.
 
 At startup, the launcher refuses unsafe writable folders, writable files with more than one hard link, sockets, and special files.
+A hard-linked file is refused only when one of its links is not a writable path of the workers: outside the writable folders, hidden, or read-only. A file with all of its links at writable paths is accepted (cargo links `build-script-build` and `build_script_build-HASH` in one folder), because a worker can make such links itself. Each folder entry counts once, so nested roots or a folder mounted twice cannot complete the count.
 The refusal lists the count and a few examples. For hard-linked git objects of a local clone, it gives the repair command `mina sandbox unlink-git-objects DIR`. Mina does not repair at startup: the scan changes no file.
 The scan also refuses a repository that uses git data from a folder that the sandbox does not show (the `objects/info/alternates` of a shared clone, the `.git` file of a git worktree). Git would fail in the sandbox with errors that do not give the cause.
 This scan runs once at startup, not before each tool call. Changes that trusted host processes make later are outside this scan.

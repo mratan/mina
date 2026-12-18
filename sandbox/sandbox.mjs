@@ -310,20 +310,30 @@ export function validateTrustedResources(paths, writable) {
 // never mutates files, never scans outside declared roots. Host changes concurrent with
 // execution are trusted and OUTSIDE the hardlink/socket guarantee. A new in-sandbox
 // hardlink cannot cross from a read-only mount into a writable mount (Linux EXDEV).
-// A hard-linked file in a writable root is refused: the agent owns the file, so it can chmod it and rewrite it in place,
-// and that changes every other link to the inode, also one outside the sandbox (a local `git clone` links the source
-// repository's objects). The scan finishes and reports all of them, bounded: counts and a few example paths.
+// A hard-linked file in a writable root is refused when one of its links is not a writable name of the workers: the agent
+// owns the file, so it can chmod it and rewrite it in place, and that changes every other link to the inode, also one outside
+// the sandbox (a local `git clone` links the source repository's objects), a hidden one, or a read-only one. A file whose
+// links are all writable names (cargo links build-script-build and build_script_build-HASH in one folder) is accepted: a
+// worker can make such links itself. A link counts once per folder entry (folder inode and name), so a folder that is
+// reachable twice (nested roots, a bind mount) cannot fill the count. The scan finishes and reports all refused files:
+// counts and a few example paths. Memory grows with the number of hard-linked names, not with the size of the tree.
 // The same scan finds repositories whose git data is partly elsewhere (objects/info/alternates of a `git clone --shared`,
 // the .git file of a git worktree). If that data exists but the sandbox does not show it (not in a writable or `readable`
 // root, or `hidden`), git fails in the sandbox with errors that do not name the cause, so Mina refuses with the fixes.
 // `excluded`: the paths of hiddenExclusions, which no worker can reach; the scan leaves them out.
-export function validateWritableRoots(roots, { trustedRoots = [], readable = [], hidden = [], excluded = [] } = {}) {
+// `readOnly`, `exposed`: read-only paths of the workers, as `readable`; a link there is not a writable name.
+export function validateWritableRoots(roots, { trustedRoots = [], readable = [], readOnly = [], exposed = [], hidden = [], excluded = [] } = {}) {
   validateRootPolicy(roots, trustedRoots);
-  const found = hardlinkFindings();
-  for (const root of [...new Set(roots.map(canonical))]) scanRoot(root, true, found, excluded);
+  const found = hardlinkFindings(), links = new Map();
+  for (const root of [...new Set(roots.map(canonical))]) scanRoot(root, true, found, excluded, links);
+  const writableName = writableNames(roots, { reads: [...readable, ...readOnly, ...exposed], hidden });
+  for (const { nlink, names, paths } of links.values()) {
+    const shown = new Set(names.filter(([, p]) => writableName(p)).map(([entry]) => entry));
+    if (BigInt(shown.size) !== nlink) for (const p of paths) addHardlink(found, p, nlink);
+  }
   if (found.total) throw new Error([
     `mina sandbox: writable hardlink: ${found.total} file${found.total === 1 ? '' : 's'} in the writable folders ${found.total === 1 ? 'has' : 'have'} more than one link (nlink > 1).`,
-    'A change through a link in the sandbox also changes the other links, which can be outside the sandbox. Mina does not start.',
+    'At least one link of each is outside the writable folders, hidden, or read-only. A change through a link in the sandbox also changes that link. Mina does not start.',
     ...hardlinkDetails(found)].join('\n'));
   const outside = gitDataOutside(found.gitRefs, { visible: [...roots, ...readable], hidden });
   if (outside.length) throw new Error(gitDataMessage(outside));
@@ -335,17 +345,36 @@ function refuseSpecial(p, st) {
   if (st.isSocket()) throw new Error(`mina sandbox: Unix socket in declared root; remove it, hide its folder ("hide" in sandbox.json), or choose a narrower root: ${p}`);
   if (st.isBlockDevice() || st.isCharacterDevice() || st.isFIFO()) throw new Error(`mina sandbox: unsupported special file in declared root: ${p}`);
 }
-function scanRoot(root, writable, found = null, excluded = []) {
-  const visit = (p, entry = null) => {
+// Whether a worker sees a path as writable: the deepest root that holds it is a writable one (a read root at the same
+// path wins, as in workerRoots), and no hidden path holds it.
+function writableNames(roots, { reads = [], hidden = [] }) {
+  const writes = roots.map(canonical), ro = reads.filter(existsSync).map(canonical), masked = hidden.filter(existsSync).map(canonical);
+  return (p) => {
+    if (masked.some((h) => contains(h, p))) return false;
+    const w = Math.max(-1, ...writes.filter((r) => contains(r, p)).map((r) => r.length));
+    const r = Math.max(-1, ...ro.filter((x) => contains(x, p)).map((x) => x.length));
+    return w >= 0 && w > r;
+  };
+}
+// `links` (writable roots): each hard-linked file by inode, with its link count, its folder entries and its paths.
+function scanRoot(root, writable, found = null, excluded = [], links = null) {
+  const visit = (p, entry = null, parent = null) => {
     if (excluded.includes(p)) return;   // a canonical path: the walk starts at a real path and follows no symlink
     // A readable root needs only the type of each entry, which the folder listing gives (Node runs lstat for an entry
-    // whose filesystem does not report the type). A writable root also needs the link count, so lstat.
-    const st = entry && !writable ? entry : lstatSync(p); // Errors (including permissions) fail closed.
+    // whose filesystem does not report the type). A writable root also needs the inode and link count, so lstat (bigint:
+    // inode numbers can exceed 2^53).
+    const st = entry && !writable ? entry : lstatSync(p, { bigint: writable }); // Errors (including permissions) fail closed.
     if (st.isSymbolicLink()) return;
     refuseSpecial(p, st);
-    if (writable && st.isFile() && st.nlink > 1) addHardlink(found, p, st.nlink);
+    if (writable && st.isFile() && st.nlink > 1n) {
+      const key = `${st.dev}:${st.ino}`, dir = parent ?? lstatSync(dirname(p), { bigint: true });
+      if (!links.has(key)) links.set(key, { nlink: st.nlink, names: [], paths: new Set() });
+      const link = links.get(key);
+      link.names.push([`${dir.dev}:${dir.ino}/${basename(p)}`, p]);
+      link.paths.add(p);
+    }
     if (writable && found && st.isFile() && (basename(p) === '.git' || p.endsWith(`${sep}objects${sep}info${sep}alternates`))) found.gitRefs.push(p);
-    if (st.isDirectory()) for (const e of readdirSync(p, { withFileTypes: true })) visit(join(p, e.name), e);
+    if (st.isDirectory()) for (const e of readdirSync(p, { withFileTypes: true })) visit(join(p, e.name), e, writable ? st : null);
   };
   visit(root);
 }

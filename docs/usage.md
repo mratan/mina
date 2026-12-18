@@ -358,6 +358,7 @@ Copy goes through the terminal (OSC 52). Paste of clipboard images is not availa
 Mina does not start in your home folder or in a folder that contains it, because the sandbox then gives no protection.
 At startup, Mina refuses writable hard links, Unix sockets, and special files in the folders that you add.
 The agent owns a hard-linked file, so it could change the file, and the change would also appear at each other link.
+Mina refuses a hard-linked file only when one of its links is outside the writable folders, hidden, or read-only. Links that are all in the writable folders are accepted, for example the build scripts that cargo links in its build folder.
 A `git clone` from a local path hard-links the git objects to the source repository.
 For such a clone, use `git clone --no-hardlinks SOURCE DEST`, or repair an existing clone with `mina sandbox unlink-git-objects DIR`.
 The repair gives each linked file in `DIR/.git/objects` its own copy. It does not change the source repository or other files.

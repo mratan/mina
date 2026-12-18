@@ -270,7 +270,7 @@ export function checkWorkerRoots(box, p, env = process.env) {
   box.excluded = sandbox.hiddenExclusions(box);
   const excluded = box.excluded.map((e) => e.path);
   sandbox.validateWritableRoots(box.writable, { trustedRoots: [REPO, ...sandbox.defaultWritable(homedir(), env), instanceDirectory(env), artifactDirectory(env),
-    config, hostState], readable: box.readable, hidden: box.hidden, excluded });
+    config, hostState], readable: box.readable, readOnly: box.readOnly, exposed: box.exposed, hidden: box.hidden, excluded });
   sandbox.validateTrustedResources([
     ...['settings.json', 'models.json', 'auth.json', 'hot-compact.json'].map((name) => join(agentDir(env), name)),
     box.config, env.MINA_TUNING_FILE, env.PI_HOT_COMPACT_CONFIG, p.tuning?.file, userModelsDir(env),

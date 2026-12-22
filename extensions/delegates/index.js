@@ -13,6 +13,7 @@ import { guardRepetition, REPETITION_ENTRY } from '../../lib/repetition-guard.mj
 import { salvageBrief, repetitionError, REPETITION_RESUME_LIMIT } from './salvage.mjs';
 import { createDelegateUI, renderAgentCall, renderAgentResult, renderChildCall, renderChildResult, clean } from './ui.mjs';
 import { createChildCodemodeTool, codemodeWorkersAvailable, CODEMODE_ALLOWLIST, CODEMODE_TOOL_NAME } from '../codemode/tool.mjs';
+import { createBudget, inGitWorkTree, parseFrontmatter, resolveBudget, stripBudget } from './budget.mjs';
 
 const KEY = Symbol.for('mina:delegates');
 const MANAGER = Symbol.for('pi-subagents:manager');
@@ -179,7 +180,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
     turns: r.turns, tools: r.tools, transcript: r.transcript,
     requiredTools: r.requiredTools, taskId: r.taskId, supersedes: r.supersedes, revision: r.revision, resultRevision: r.resultRevision,
     receipts: receiptSummary(r), commands: commandSummary(r), retries: r.retries?.length ? r.retries.map((x) => ({ ...x })) : undefined,
-    execution: r.execution ? { ...r.execution } : undefined, outcome: outcome(r),
+    execution: r.execution ? { ...r.execution } : undefined, budget: r.budget?.receipt(), outcome: outcome(r),
     repetition: r.repetition ? { ...r.repetition } : undefined, repetitionFailures: r.repetitionFailures || undefined, salvagedFrom: r.salvagedFrom });
   const display = (r) => ({ startedAt: r.startedAt, completedAt: r.completedAt, toolUses: r.toolUses, lifetimeUsage: r.lifetimeUsage,
     stopped: r.stopped, modelName: r.invocation?.modelName });
@@ -224,7 +225,8 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
     return { prompt: body?.replace(/^---\n[\s\S]*?\n---\s*/, '') ?? 'Complete the assigned task. Report actual results and uncertainties.',
       tools: tools ?? (type === 'independent' ? ['read', 'grep', 'find', 'ls'] : type === 'researcher'
         ? ['read', 'grep', 'find', 'ls', ...RESEARCH, CODEMODE_TOOL_NAME] : ['read', 'write', 'edit', 'bash', ...RESEARCH]),
-      maxTurns: Number(turns ?? 100), turnsFromFile: turns !== undefined, color: front.match(/^color:\s*(.+)$/m)?.[1].trim() };
+      maxTurns: Number(turns ?? 100), turnsFromFile: turns !== undefined, color: front.match(/^color:\s*(.+)$/m)?.[1].trim(),
+      budget: parseFrontmatter(front, `Role ${type}`) };
   }
 
   // ---- Tasks on the current branch ----
@@ -431,6 +433,8 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       // A requirement the selected tools do not meet refuses the launch here, before any transcript or provider request.
       // The refused launch is not a child start, so its reservation is returned (below).
       checkRequired(required, tools.map((t) => t.name), type, d.tools);
+      // Status line and nudges: role frontmatter, settings minaChildBudget ("*" and "<provider>/<modelId>"), defaults.
+      const budgetConfig = resolveBudget({ role: d.budget, settings: pi.getSettings?.() ?? {}, model });
       // A bare Agent skips Pi's session request setup. Use the parent session's effective settings and Pi's timeout precedence.
       const settings = SettingsManager.inMemory(pi.getSettings?.() ?? {});
       const idle = settings.getHttpIdleTimeoutMs();
@@ -447,9 +451,14 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
         taskId: taskId ?? id, supersedes, salvagedFrom: salvage?.source.id, revision: 0, resultRevision: 0, receipts: emptyReceipts(), anchor: ctx.sessionManager?.getLeafId?.() ?? null,
         cwd: ctx.cwd, commands: emptyCommands(), retry: settings.getRetrySettings(), execution: { ...transport.receipt }, slotModels: [] };
       const record = r;
+      const names = r.tools;
+      const budget = r.budget = createBudget(record, budgetConfig, { canWrite: names.includes('write') || names.includes('edit'),
+        canCommit: names.includes('bash') && inGitWorkTree(ctx.cwd) });
+      r.store = store;
+      store.appendCustomEntry('mina:child-budget', budget.receipt());
       // The child's own session id: OpenAI-compatible providers can use it as a cache or affinity key (models.json compat).
       const agent = new Agent({ sessionId: store.getSessionId(), initialState: { model, thinkingLevel: args.thinking ?? ctx.thinkingLevel ?? 'off', tools,
-        systemPrompt: `${d.prompt}\nYou are a bounded child in ${ctx.cwd}. Use only your declared tools. ${told.child} You have no mina_host grants, compaction or handoff. Preserve partial work and report it.\n${JUDGMENT}`,
+        systemPrompt: `${d.prompt}\nYou are a bounded child in ${ctx.cwd}. Use only your declared tools. ${told.child} You have no mina_host grants, compaction or handoff. Preserve partial work and report it.\n${JUDGMENT}${budget.note ? `\n${budget.note}` : ''}`,
         messages: args.inherit_context ? (ctx.sessionManager.getBranch() ?? []).filter((e) => e.type === 'message' && e.message?.role !== 'system').map((e) => e.message) : [] },
         streamFn: async (m, c, options) => {
           if (retired || record.turns >= record.maxTurns) {
@@ -474,18 +483,21 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
             if (event.action === 'stopped') record.repetitionStop = { block: event.block, unit: event.unit, turn: record.turns, contextTokens: event.contextTokens };
           };
           return env.MINA_REPETITION_GUARD === '0' ? send(m, c, request) : guardRepetition(send, m, c, request, onRepetition);
-        } });
+        }, ...budget.hooks });
       r.agent = agent;
       r.session = { get messages() { return agent.state.messages; },
         getContextUsage: () => { const m = agent.state.messages.filter((v) => v.role === 'assistant').at(-1);
           return { tokens: m?.usage ? m.usage.input + m.usage.output + m.usage.cacheRead + m.usage.cacheWrite : null }; },
         abort: async () => { agent.abort(); await agent.waitForIdle(); } };
       agent.subscribe((event) => {
+        budget.observe(event);
         // Tool progress is observable (toolUses, receipts, unfinished), so it moves the revision; the result text does not change.
         if (event.type === 'tool_execution_start') { record.toolUses++; record.revision++; if (event.toolName === 'bash') startCommand(record.commands, event.toolCallId, event.args); }
         if (event.type === 'tool_execution_end') {
-          recordReceipt(record.receipts, event.toolName, event.result, event.isError);
-          if (event.toolName === 'bash') endCommand(record.commands, event.toolCallId, event.result, event.isError, record.agent?.signal?.aborted === true);
+          // Receipts describe the tool's own result, without the appended status line.
+          const res = event.result ? { ...event.result, content: stripBudget(event.result.content) } : event.result;
+          recordReceipt(record.receipts, event.toolName, res, event.isError);
+          if (event.toolName === 'bash') endCommand(record.commands, event.toolCallId, res, event.isError, record.agent?.signal?.aborted === true);
           record.revision++;
         }
         if (event.type === 'message_end') store.appendMessage(event.message);
@@ -541,6 +553,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       // A finished child needs no session on its endpoint. A resumed one takes a slot again at its next request.
       record.slotModels = [];
       slots.release(record.id);
+      if (record.budget) record.store?.appendCustomEntry('mina:child-budget', record.budget.receipt());
       record.completedAt = Date.now();
       record.revision++;
       record.resultRevision = record.revision;
@@ -646,7 +659,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       }
     }
     if (!found) throw new Error(`No command run ${args.run_id} in child ${value.id}. Use a run_id from its commands receipt.`);
-    const output = (Array.isArray(found.out.content) ? found.out.content : []).filter((c) => c?.type === 'text').map((c) => c.text).join('\n');
+    const output = (stripBudget(Array.isArray(found.out.content) ? found.out.content : [])).filter((c) => c?.type === 'text').map((c) => c.text).join('\n');
     const receipt = value.commands?.runs?.find((x) => x.run_id === args.run_id);
     const { slice, next } = page(output, args.offset ?? 0, args.max_chars);
     return result({ id: value.id, run_id: args.run_id, command: typeof found.command === 'string' ? found.command : undefined,
@@ -677,6 +690,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       + 'For literature or web research use subagent_type "researcher" or pass required_tools (for example ["literature_search","paper_get"]): a launch whose child would lack a required tool fails before any model request. '
       + 'The receipt lists the actual tools, tool receipts (counts by outcome) and a lifecycle status; completed means the child stopped, not that its task or evidence is complete. '
       + 'execution says where the child\'s tools ran (mode sandbox or host) and what confined them (confinement: bubblewrap, seatbelt or none). '
+      + 'budget lists the child\'s status_line and nudges settings and which nudges fired (role frontmatter status_line/nudges/commit_nudge_turn, settings minaChildBudget). '
       + 'outcome.termination is normal or the failure cause (output_limit, transport, provider_error, context_overflow, turn_limit, stopped, aborted, repetition, shutdown, exception). '
       + 'A child stopped for repetition (the same word or phrase over and over) reports repetition (block, unit, failuresInTask) and its options in error; '
       + 'after 2 repetition failures in a task, its children are not resumed. '

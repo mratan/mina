@@ -113,6 +113,67 @@ limit of its first launch. A `max_turns` on a resume is reported in the same two
 If no turns remain, start a new child with the same `task_id` and brief it on the partial work. The refused resume leaves
 its previous result unchanged. To raise the ceiling, edit `max_turns` in the role file. The model cannot edit role files.
 
+## Turn status and nudges
+
+A child cannot see its turn count or its limit. Models misjudge their own turn number by a wide margin. So, after each turn's
+tool calls, Mina appends a status line to the last tool result that ran:
+
+```
+[turn 23/60]                                                        status_line: turns (default)
+[turn 23/60 · last commit: turn 14 · writes since last commit: 3]   status_line: full, git work tree, child has bash
+[turn 23/60 · writes: 3]                                            status_line: full, no git or no bash
+```
+
+`turn` is the number of model requests so far. A transport failure that is retried does not use a turn. Writes are
+successful `write` and `edit` calls. A commit is a `bash` run that exited 0 and ran `git [options] commit` without `--dry-run`,
+where exit 0 shows that the commit succeeded (alone, or in an `&&` chain to the end), or whose output has git's
+`[branch sha] subject` line. Quoted text, comments and here-documents do not count, and neither do commits made by scripts
+or aliases. A call that fails validation or names an unknown tool does not run, so it never carries the line. A turn whose
+calls all fail in this way has no line.
+
+At launch, the child's system prompt gets one note, and Mina never changes the note after that:
+
+- "The last tool result of each turn ends with a status line showing your turn number and limit."
+- Then one of these, by the child's tools: "Work not committed or saved is lost at the limit. Committing what works, with
+  a note on what remains, is a good outcome." (bash in a git work tree), or "Work not saved to files is lost at the limit.
+  Saving what works, with a note on what remains, is a good outcome." (write or edit). A read-only child gets only the first sentence.
+
+Nudges are one-shot lines, added after the status line:
+
+- `final` (default): at turn `max_turns - 1`, "Your next reply is your final turn: report what is done, what is not, and
+  commit shas; no further tool calls." Without git or bash, the line omits "commit shas". Mina does not remove the tools for the last request.
+- `commit+final`: also, at the first turn from `commit_nudge_turn` (default 12) on, if there is no commit yet: "No commit
+  yet in this run." This needs a git work tree and bash, and it is skipped on the final-nudge turn.
+
+Settings, from weakest to strongest: the defaults (`status_line: turns`, `nudges: final`, `commit_nudge_turn: 12`), then
+`minaChildBudget["*"]` in Pi's settings, then the role file's frontmatter, then `minaChildBudget["<provider>/<modelId>"]`:
+
+```yaml
+---
+name: worker
+tools: read, write, edit, bash
+status_line: full        # off | turns | full
+nudges: commit+final     # off | final | commit+final
+commit_nudge_turn: 10
+---
+```
+
+```json
+{ "minaChildBudget": { "*": { "status_line": "turns" },
+                       "anthropic/claude-sonnet-4-5": { "status_line": "off", "nudges": "off" } } }
+```
+
+A model that already gets a budget signal from its provider (Claude Sonnet 4.5 and Haiku 4.5 get token warnings) can be
+turned off with its own entry. The status line never shows tokens. An invalid value refuses the launch before any model request.
+
+`status_line: off` with `nudges: off` gives the child of before: no hooks, the same system prompt and unchanged tool results.
+The receipt's `budget` field holds the settings in effect and the source of each one. It also holds `status_lines`, `writes`,
+`first_write_turn`, `commits`, `commit_turns` and `fired` (each nudge and its turn). These are counted in every mode,
+including off. The child's transcript records the same fields as `mina:child-budget` entries, at launch and at the end of each run.
+The text is appended to the persisted tool result. Earlier messages and the system prompt never change, so a provider's
+prefix cache (llama.cpp slot KV included) stays valid. Command receipts and `get_subagent_result` with `run_id` show a
+tool's output without the line.
+
 ## Request timeouts
 
 Children use Pi's `httpIdleTimeoutMs` and `websocketConnectTimeoutMs` settings. `retry.provider.timeoutMs` takes precedence over `httpIdleTimeoutMs` for provider requests.
@@ -215,7 +276,8 @@ changes of the guard. They do not go to the model.
 
 ## Instructions to every child
 
-Each child's system prompt ends with the same instruction, whatever its role file says. It tells the child to use its own
+Each child's system prompt ends with the same instruction, whatever its role file says (only the turn-status note of
+"Turn status and nudges" can follow it). It tells the child to use its own
 technical judgment, to treat a method in the brief as a suggestion, to say when an assumption in the brief is wrong, and to
 report uncertainty and any verification that it did not complete. It also tells the child not to override a constraint
 that the brief gives as the operator's, and to report the conflict instead.

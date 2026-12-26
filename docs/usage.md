@@ -40,6 +40,7 @@ In the sandbox, Mina reads `AGENTS.md` and `CLAUDE.md` through the worker. The a
 Executable configuration of the project (`.pi/` extensions, project skills, prompt templates) does not load.
 Extensions of global Pi packages stay off unless Mina loads them explicitly.
 Pi's built-in `mcp`, `codemode`, `tool-search`, and `llama.cpp` extensions stay off in the sandbox.
+In `--full` and `--fast`, also with `--nosandbox`, Mina's `mina_codemode` runs scripts over the research tools in offline sandbox workers ([research literature](research-literature.md#scripts-over-the-research-tools-mina_codemode)).
 
 ### Other flags, commands, and variables
 

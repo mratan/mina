@@ -5,6 +5,7 @@ import { lstat, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { relaySpawn } from './macos/client.mjs';
 
@@ -16,6 +17,9 @@ export const MACOS = process.platform === 'darwin';
 export const WORKER_NODE = MACOS ? process.execPath : '/run/mina-node';
 export const WORKER_FILE = MACOS ? join(REPO, 'sandbox', 'worker.mjs') : '/run/mina-file-worker.mjs';
 export const NETBRIDGE_PATH = join(REPO, 'lib', 'netbridge.mjs');
+// The codemode runner and its package, at fixed read-only paths of a codemode worker (codemodeWorkerSettings).
+export const CODEMODE_DIR = '/run/mina-codemode';
+export const CODEMODE_RUNNER = `${CODEMODE_DIR}/runner.mjs`;
 // Under the outer layer's private /tmp: the read-only root cannot take a new mount point under /run.
 export const EGRESS_DIR = '/tmp/.mina-egress';
 export const EGRESS_SOCKET = `${EGRESS_DIR}/proxy.sock`;
@@ -679,8 +683,24 @@ export function workerRoots({ cwd, project = cwd, writable = [project], readable
   return { writes, reads, hidden: targets, pins, exposed: shown, readOnly: [...new Set(readOnly.filter(existsSync).map(canonical))] };
 }
 
+// A codemode worker (extensions/codemode): offline, with no project, read grant, home or output folder. It mounts only
+// read-only system software, Node, the runner, and @earendil-works/pi-codemode with its QuickJS build. Node finds the
+// package from the runner's folder (/run/mina-codemode/node_modules).
+export function codemodeMounts({ repo = REPO } = {}) {
+  const pkg = realpathSync(join(repo, 'node_modules', '@earendil-works', 'pi-codemode'));
+  const quickjs = dirname(createRequire(join(pkg, 'package.json')).resolve('quickjs-wasi/package.json'));
+  return ['--ro-bind', join(repo, 'sandbox', 'codemode-runner.mjs'), CODEMODE_RUNNER,
+    '--ro-bind', pkg, `${CODEMODE_DIR}/node_modules/@earendil-works/pi-codemode`,
+    '--ro-bind', quickjs, `${CODEMODE_DIR}/node_modules/quickjs-wasi`];
+}
+export function codemodeWorkerSettings() {
+  return { cwd: '/', project: '/', writable: [], readable: [], hidden: [], exposed: [], readOnly: [], excluded: [], network: 'offline',
+    env: { PATH: '/usr/bin:/bin' }, runtimeMounts: codemodeMounts() };
+}
+
 export function innerArgs({ cwd, project = cwd, writable = [project], readable = [], hidden = [], exposed = [], readOnly = [],
-  excluded = [], network = 'offline', egressSocket = null, env = process.env, protectedChecksSnapshot = null, projectionMounts = [] }) {
+  excluded = [], network = 'offline', egressSocket = null, env = process.env, protectedChecksSnapshot = null, projectionMounts = [],
+  runtimeMounts = [] }) {
   const { writes, reads, hidden: targets, pins } = workerRoots({ cwd, project, writable, readable, hidden, exposed, readOnly, excluded, network, egress: egressSocket, env });
   const a = ['--unshare-user', '--disable-userns', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-net',
     '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--hostname', 'mina-worker',
@@ -699,7 +719,7 @@ export function innerArgs({ cwd, project = cwd, writable = [project], readable =
     if (existsSync(p)) a.push('--ro-bind', p, p);
   }
   a.push('--dev', '/dev', '--proc', '/proc', '--size', String(1024 ** 3), '--tmpfs', '/tmp', '--tmpfs', '/run', '--tmpfs', '/home/mina',
-    '--ro-bind', process.execPath, '/run/mina-node', '--ro-bind', join(REPO, 'sandbox/worker.mjs'), '/run/mina-file-worker.mjs');
+    '--ro-bind', process.execPath, '/run/mina-node', '--ro-bind', join(REPO, 'sandbox/worker.mjs'), '/run/mina-file-worker.mjs', ...runtimeMounts);
   // Parents before children, read-only overrides last. Distinct bind mounts prevent
   // link(2) from importing an inode from a read-only data root into a write root.
   // A pinned parent of a hidden path is mounted on itself, in depth order, so a deeper read-only root stays read-only.

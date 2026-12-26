@@ -88,6 +88,22 @@ Launch and finished receipts carry `tools` (actual) and `requiredTools`.
 `supplement_get` joins the research tools a child may inherit. Only the parent's registered tool of that name is passed on, and
 only when the role declares it.
 
+### Scripts in a child
+
+A `researcher` child also gets `mina_codemode` ([scripts over the research tools](research-literature.md#scripts-over-the-research-tools-mina_codemode)).
+A project or user role gets it when its `tools:` line lists `mina_codemode`. The child gets the tool only in these conditions:
+
+- The child's tools run in sandbox workers. A host child never gets it.
+- The child has at least one research tool. The script can call only the child's own research tools.
+- bubblewrap is available (Linux). On macOS, a child does not get it.
+
+Each call of a script goes through the steps of a direct call of the child: argument preparation, schema validation, and the
+tool. The child's receipts count each call under the name of its tool, for example `literature_search`, and the script itself
+as one `mina_codemode` call. The child's transcript records each call as a `mina-codemode-call` entry.
+
+A script of a child can make at most 50 tool calls, not 200. Thus one turn cannot do the work of many turns.
+The scripts of all children and of the parent share one limit of 8 tool calls at the same time.
+
 ## Turn limits
 
 A role's `max_turns` (in its `.md` file) is a ceiling. The default is 100 when the file sets none, and no role goes above 200.

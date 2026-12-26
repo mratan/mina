@@ -1,7 +1,8 @@
 // The only local execution transport for model-authored file operations and commands.
 import { spawn, spawnSync } from 'node:child_process';
 import { constants } from 'node:os';
-import { innerArgs, BWRAP_PATH, EGRESS_BRIDGE, BRIDGE_NODE_FLAGS, sandboxSettingsFromEnv, MACOS, WORKER_NODE, WORKER_FILE, macWorkerRequest } from './sandbox.mjs';
+import { innerArgs, BWRAP_PATH, EGRESS_BRIDGE, BRIDGE_NODE_FLAGS, sandboxSettingsFromEnv, MACOS, WORKER_NODE, WORKER_FILE, macWorkerRequest,
+  CODEMODE_RUNNER, codemodeWorkerSettings } from './sandbox.mjs';
 import { relaySpawn } from './macos/client.mjs';
 
 // The process that runs one worker: bwrap on Linux; on macOS the relay to the instance's supervisor, which runs the
@@ -63,6 +64,59 @@ export function runWorker(argv, { cwd = process.cwd(), env = process.env, signal
       if (timedOut) return reject(new Error(`Worker deadline exceeded (${timeout}s); its local descendants stopped.`));
       if (size > 92 * 1024 ** 2) return reject(new Error('Worker output exceeded its byte limit.'));
       resolve({ exitCode: code ?? 128 + (constants.signals[sig] ?? 0), stdout: Buffer.concat(out), stderr: Buffer.concat(err) });
+    });
+  });
+}
+
+// The codemode runner (sandbox/codemode-runner.mjs) in a worker of its own, with a two-way channel: newline-delimited JSON
+// both ways, and stdin stays open, so the script can ask for a tool call, wait for the answer, and decide what to call next.
+// `start` is the first line. `onMessage(message, send)` gets each stdout line in order; a line that is not a JSON object or
+// is longer than `maxLineBytes`, or an error thrown by onMessage, stops the worker and rejects. Resolves with
+// { exitCode, stderr } when the worker exits. `timeout` (seconds) and `signal` stop the worker and its descendants.
+export function runCodemodeWorker(start, { signal, timeout = 300, onMessage = () => {}, maxLineBytes = 64 * 1024 ** 2,
+  settings = codemodeWorkerSettings() } = {}) {
+  if (MACOS) return Promise.reject(new Error('mina codemode: codemode workers are not available on macOS yet.'));
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const w = workerCommand([WORKER_NODE, CODEMODE_RUNNER], { ...settings, network: 'offline' });
+    const child = spawn(w.command, w.args, { env: w.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let timedOut = false, failure = null, stderr = Buffer.alloc(0), line = [], lineBytes = 0;
+    const kill = () => child.kill('SIGKILL');
+    const fail = (error) => { failure ??= error; kill(); };
+    const timer = setTimeout(() => { timedOut = true; kill(); }, timeout * 1000);
+    const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', kill); };
+    signal?.addEventListener('abort', kill, { once: true });
+    const send = (message) => { if (!failure && child.stdin.writable) child.stdin.write(`${JSON.stringify(message)}\n`); };
+    const deliver = (text) => {
+      let message;
+      try { message = JSON.parse(text); } catch { return fail(new Error('mina codemode: the worker sent a line that is not JSON.')); }
+      if (!message || typeof message !== 'object' || Array.isArray(message)) return fail(new Error('mina codemode: the worker sent a line that is not a JSON object.'));
+      Promise.resolve().then(() => onMessage(message, send)).catch(fail);
+    };
+    child.on('error', (error) => { cleanup(); reject(spawnError(error)); });
+    child.stdout.on('data', (data) => {
+      if (failure) return;
+      for (let at = 0; at < data.length;) {
+        const nl = data.indexOf(10, at);
+        const part = data.subarray(at, nl === -1 ? data.length : nl);
+        lineBytes += part.length;
+        if (lineBytes > maxLineBytes) return fail(new Error(`mina codemode: a message of the worker exceeded ${maxLineBytes} bytes.`));
+        line.push(part);
+        if (nl === -1) break;
+        const text = Buffer.concat(line).toString('utf8');
+        line = []; lineBytes = 0; at = nl + 1;
+        if (text.trim()) deliver(text);
+      }
+    });
+    child.stderr.on('data', (data) => { if (stderr.length < 65536) stderr = Buffer.concat([stderr, data]).subarray(0, 65536); });
+    child.stdin.on('error', () => {}); // EPIPE is reported through the worker's exit.
+    send(start);
+    child.on('close', (code, sig) => {
+      cleanup();
+      if (signal?.aborted) return reject(signal.reason ?? new Error('Worker aborted.'));
+      if (timedOut) return reject(new Error(`Worker deadline exceeded (${timeout}s); its local descendants stopped.`));
+      if (failure) return reject(failure);
+      resolve({ exitCode: code ?? 128 + (constants.signals[sig] ?? 0), stderr });
     });
   });
 }

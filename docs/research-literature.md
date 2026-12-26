@@ -43,6 +43,43 @@ An abstract is never treated as the full paper.
 If you start plain `pi` in the Mina folder and trust the folder with `/trust`, Pi reads `.pi/mcp.json` and loads the servers with `exposure: "codemode"`.
 Then the model does not see the 60 or more server tools one by one. It writes a short `codemode` script that finds tools (`searchTools`, `describeNamespace`) and calls them as `tools.mcp__<server>__<tool>(...)`.
 Mina itself does not load Pi's `mcp` and `codemode` extensions in the sandbox. In Mina, the agent reaches the servers through the broker tools and `literature_db`.
+For scripts over these tools, Mina has its own tool, `mina_codemode`.
+
+### Scripts over the research tools (`mina_codemode`)
+
+`mina_codemode` runs a JavaScript script that the agent writes. The script can batch independent research calls, chain calls that depend on earlier results, and filter long results. Only the output of the script reaches the model.
+
+The script can call only these tools: `literature_search`, `paper_resolve`, `paper_get`, `citation_expand`, `literature_db`, `research_search`, `web_fetch`, and `supplement_get`. A tool of the list that the session did not load is not available. The script cannot call `bash`, the file tools, `mina_host`, subagents, or MCP servers.
+
+The script has two boundaries:
+
+1. It runs in the QuickJS virtual machine of Pi's `@earendil-works/pi-codemode` package. The virtual machine has no file, network, timer, process, or module API.
+2. The virtual machine runs in a new sandbox worker for each script (`sandbox/codemode-runner.mjs`). The worker is offline. It has no project folder, no read grants, no home folder, and no output folder. It sees only read-only system software, Node, the runner, and the `pi-codemode` package.
+
+Each `tools.<name>()` call of the script goes to Mina as a message. Mina then does these steps:
+
+1. It checks the message. A call of a tool that the script did not get stops the worker.
+2. It runs the call through Pi's normal tool path (`ctx.executeTool`): argument validation and the `tool_call` and `tool_result` hooks apply, as for a direct call.
+3. It records the call in the session as a `mina-codemode-call` entry: the tool, the arguments with credentials removed, the status, the duration, and the size and SHA-256 of the result.
+4. It sends the result to the worker.
+
+The research keys stay with the broker in the Mina process. The worker never gets them.
+
+A result that is too large for the model is retained in a file ([retained tool results](retained-tool-results.md)). The script cannot read files, so Mina reads the retained file, checks its size and SHA-256, and gives the full text to the script.
+
+Limits:
+
+- Deadline: 300 seconds by default, at most 1,800 seconds. The first line `// @options: {"timeout_ms": 600000}` changes it.
+- Output: 10,000 tokens by default (`max_output_tokens`). A longer output shows its start and end, and Mina retains the full output in a file.
+- At most 200 tool calls in each script, and 4 at the same time.
+- At most 8 tool calls at the same time for all the scripts of one Mina process, the scripts of its subagents included.
+- 256 MiB of memory for the virtual machine.
+
+`store(key, value)` and `load(key)` keep JSON values from one script to the next. Mina keeps them as `mina-codemode-store` entries in the session.
+The output of a script contains content that the research tools retrieved. Mina marks it as untrusted, as it marks the direct results.
+`mina_codemode` loads in `--full` and `--fast` on Linux, with or without `--nosandbox`. The worker of the script is the confinement, not the sandbox of Mina. Each script needs bubblewrap. If bubblewrap is not available, the tool refuses. Mina never runs a script in its own process. On macOS, the tool is not available.
+
+A `researcher` subagent also has `mina_codemode` ([delegation](delegation.md#scripts-in-a-child)).
 
 ## The servers
 

@@ -9,6 +9,7 @@ import { join, relative, resolve, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createTransport, describeExecution } from './execution.mjs';
 import { createDelegateUI, renderAgentCall, renderAgentResult, renderChildCall, renderChildResult, clean } from './ui.mjs';
+import { createChildCodemodeTool, codemodeWorkersAvailable, CODEMODE_ALLOWLIST, CODEMODE_TOOL_NAME } from '../codemode/tool.mjs';
 
 const KEY = Symbol.for('mina:delegates');
 const MANAGER = Symbol.for('pi-subagents:manager');
@@ -151,7 +152,8 @@ function page(textValue, offset, maxChars) {
   return { slice: textValue.slice(offset, end), next: end < total ? end : null };
 }
 
-export default function minaDelegates(pi, { env = process.env, transport = createTransport(env) } = {}) {
+export default function minaDelegates(pi, { env = process.env, transport = createTransport(env),
+  codemode = { available: () => codemodeWorkersAvailable(env), create: createChildCodemodeTool } } = {}) {
   const instance = env.MINA_INSTANCE_ID ?? `direct-${process.pid}`;
   const told = describeExecution(transport);
   const { limit: maxChildren, refusal: limitRefusal } = maxSubagents(env);
@@ -217,7 +219,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
     const turns = front.match(/^max_turns:\s*(\d+)\s*$/m)?.[1];
     return { prompt: body?.replace(/^---\n[\s\S]*?\n---\s*/, '') ?? 'Complete the assigned task. Report actual results and uncertainties.',
       tools: tools ?? (type === 'independent' ? ['read', 'grep', 'find', 'ls'] : type === 'researcher'
-        ? ['read', 'grep', 'find', 'ls', ...RESEARCH] : ['read', 'write', 'edit', 'bash', ...RESEARCH]),
+        ? ['read', 'grep', 'find', 'ls', ...RESEARCH, CODEMODE_TOOL_NAME] : ['read', 'write', 'edit', 'bash', ...RESEARCH]),
       maxTurns: Number(turns ?? 100), turnsFromFile: turns !== undefined, color: front.match(/^color:\s*(.+)$/m)?.[1].trim() };
   }
 
@@ -303,7 +305,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
     const undeclared = missing.filter((n) => !declared?.includes(n)), unavailable = missing.filter((n) => declared?.includes(n));
     const parts = [`Child type "${type}" lacks required tools: ${missing.join(', ')}. Its tools: ${actual.join(', ') || 'none'}.`];
     if (unavailable.length) parts.push(`Declared by the role but not available in this session: ${unavailable.join(', ')}.`);
-    if (undeclared.length) parts.push(`${undeclared.some((n) => RESEARCH.has(n)) ? 'For literature or web research use subagent_type "researcher", or ' : 'Use '}a project/user role whose tools: line lists ${undeclared.join(', ')}.`);
+    if (undeclared.length) parts.push(`${undeclared.some((n) => RESEARCH.has(n) || n === CODEMODE_TOOL_NAME) ? 'For literature or web research use subagent_type "researcher", or ' : 'Use '}a project/user role whose tools: line lists ${undeclared.join(', ')}.`);
     parts.push('No child was started and no model request was made.');
     throw new Error(parts.join(' '));
   }
@@ -378,6 +380,15 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       const tools = defs.filter((t) => d.tools.includes(t.name));
       // Existing research transports remain intact. Only these read-oriented tools can be inherited.
       for (const t of ctx.tools ?? []) if (RESEARCH.has(t.name) && d.tools.includes(t.name)) tools.push(t);
+      // mina_codemode, when the role declares it: scripts over the child's own research tools, each in an offline codemode
+      // worker. Only with sandbox workers (never host mode) and only when the child has a research tool to call. Each nested
+      // call is recorded in the child's transcript and counted in its tool receipts under the tool's own name.
+      const scriptable = tools.filter((t) => CODEMODE_ALLOWLIST.includes(t.name));
+      if (d.tools.includes(CODEMODE_TOOL_NAME) && transport.mode === 'sandbox' && scriptable.length && codemode.available()) {
+        tools.push(codemode.create({ tools: scriptable, env,
+          appendEntry: (type, data) => store.appendCustomEntry(type, data), getBranch: () => store.getBranch(),
+          onCall: (name, res, isError) => { recordReceipt(r.receipts, name, res, isError); r.revision++; } }));
+      }
       // A requirement the selected tools do not meet refuses the launch here, before any transcript or provider request.
       // The refused launch is not a child start, so its reservation is returned (below).
       checkRequired(required, tools.map((t) => t.name), type, d.tools);

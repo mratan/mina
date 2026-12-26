@@ -46,6 +46,7 @@ Mina then loads only its own explicit layers, and in `--full` mode also your glo
 | Compaction | `extensions/compact/` | Wraps the unmodified `pi-hot-compact` package. It applies the thresholds of the live model, also after `/model`. |
 | Handoff | `extensions/handoff/` | Writes the handoff packet, starts the successor session, holds typed messages, keeps the operator ledger, and gives `mina_recall`. |
 | Research | `adapters/pi-research-search/`, `extensions/literature/`, `literature/` | `research_search`, `web_fetch`, the literature broker tools, `literature_db`, and `supplement_get`. See [research literature](research-literature.md). |
+| Codemode | `extensions/codemode/`, `sandbox/codemode-runner.mjs` | `mina_codemode`: a script over the read-only research tools, in an offline worker. The controller checks, runs, and records each tool call. See [research literature](research-literature.md#scripts-over-the-research-tools-mina_codemode). |
 | Sandbox | `sandbox/`, `extensions/sandbox/`, `lib/instance-runtime.mjs` | The worker for each command and file operation, the protected check runner, and the systemd scope of the instance. See [the sandbox boundary](sandbox.md). |
 | Subagents | `extensions/delegates/` | The `Agent` tool: bounded children with a fixed tool set and recorded receipts. See [delegation](delegation.md). |
 | Host client | `extensions/host/` | The `mina_host` tool, the capability list in the system prompt, and alarm delivery. |

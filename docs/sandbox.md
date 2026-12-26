@@ -61,6 +61,8 @@ Each worker has only these items:
 - A minimal device tree, without host GPU devices and without the user service bus.
 - A fixed list of environment variables, without credentials or execution hooks.
 
+A worker for a `mina_codemode` script has less: no project, no declared data folders, no home, no output folder, and no network. It sees read-only system software, Node, and the script runner with its `pi-codemode` package. The script asks the controller for each research tool call through the worker's standard input and output ([scripts over the research tools](research-literature.md#scripts-over-the-research-tools-mina_codemode)).
+
 At startup, the launcher refuses unsafe writable folders, writable files with more than one hard link, sockets, and special files.
 A hard-linked file is refused only when one of its links is not a writable path of the workers: outside the writable folders, hidden, or read-only. A file with all of its links at writable paths is accepted (cargo links `build-script-build` and `build_script_build-HASH` in one folder), because a worker can make such links itself. Each folder entry counts once, so nested roots or a folder mounted twice cannot complete the count.
 The refusal lists the count and a few examples. For hard-linked git objects of a local clone, it gives the repair command `mina sandbox unlink-git-objects DIR`. Mina does not repair at startup: the scan changes no file.

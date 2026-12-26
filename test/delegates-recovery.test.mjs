@@ -147,6 +147,17 @@ test('an interrupted command is receipted as interrupted, not as an exit', { ski
   } finally { await f.shutdown(); }
 });
 
+test('a command that the sandbox worker stops at its timeout is receipted as timed_out, not as an error', { skip: needsSandbox }, async () => {
+  const f = await fixture([fauxAssistantMessage(fauxToolCall('bash', { command: 'sleep 30', timeout: 1 }, { id: 'run-t' }), { stopReason: 'toolUse' }), done()]);
+  try {
+    const out = body(await f.call('Agent', { prompt: 'x', description: 'x', run_in_background: false }));
+    const run = out.commands.runs[0];
+    assert.equal(run.status, 'timed_out');
+    assert.equal(run.exit_code, undefined);
+    assert.deepEqual([out.commands.exited_0, out.commands.no_exit], [0, 1]);
+  } finally { await f.shutdown(); }
+});
+
 test('every child is told to use its own judgment and to report a conflict with an operator constraint', { skip: needsSandbox }, async () => {
   const f = await fixture([done()]);
   try {

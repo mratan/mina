@@ -16,6 +16,7 @@ import delegates from '../extensions/delegates/index.js';
 import { createTransport, describeExecution } from '../extensions/delegates/execution.mjs';
 import { createEgressProxy } from '../lib/egress-proxy.mjs';
 import { REPO } from '../bin/mina.mjs';
+import { withRetainedOutput } from '../lib/retained-tool-results.mjs';
 import { BWRAP_PATH, bwrapAvailable } from '../sandbox/sandbox.mjs';
 import { needsSandbox, needsLauncher, SANDBOX } from './capabilities.mjs';
 
@@ -117,6 +118,55 @@ test('mixed mode: an unsandboxed Pi runs its children in workers from the overla
     rmSync(outside, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true });
   }
   assert.equal(proxies[0].closed, true, 'the proxy closes with the session');
+});
+
+test('mixed mode: an oversized research result of a child is retained in the workers\' output store, so the child can read it', { skip: needsSandbox }, async () => {
+  const work = tmp('workers');
+  const home = join(work, 'home'), outputs = join(work, 'outputs');
+  mkdirSync(home, { mode: 0o700 }); mkdirSync(outputs, { mode: 0o700 });
+  const big = `${'evidence line\n'.repeat(5000)}TAIL_CANARY\n`;
+  let read = null;
+  const f = await load((cwd) => ({ MINA_SUBAGENTS: 'sandbox', HOME: process.env.HOME, XDG_CACHE_HOME: join(work, 'cache'),
+    MINA_SUBAGENT_SANDBOX: JSON.stringify({ MINA_SANDBOX_PROJECT: cwd, MINA_SANDBOX_WRITE: JSON.stringify([cwd]), MINA_SANDBOX_NET: 'offline',
+      MINA_WORKER_HOME: home, MINA_WORKER_OUTPUTS: outputs }) }), [
+    fauxAssistantMessage(fauxToolCall('literature_search', { query: 'q' }, { id: 'lit' }), { stopReason: 'toolUse' }),
+    (context) => {
+      const result = context.messages.find((m) => m.role === 'toolResult' && m.toolCallId === 'lit');
+      const path = result.content[0].text.match(/path (\S+), offset/)[1];
+      return fauxAssistantMessage(fauxToolCall('bash', { command: `tail -n 1 ${path}` }, { id: 'tail' }), { stopReason: 'toolUse' });
+    },
+    (context) => { read = context.messages.find((m) => m.role === 'toolResult' && m.toolCallId === 'tail'); return fauxAssistantMessage('Child report.'); }]);
+  // The research tool as the unsandboxed Pi registers it: its own retention follows Pi's environment (a local cache).
+  f.ctx.tools = [withRetainedOutput({ name: 'literature_search', label: 'search', description: 'search', parameters: { type: 'object', properties: {} },
+    execute: async () => ({ content: [{ type: 'text', text: big }], details: {} }) }, { env: f.env })];
+  try {
+    const out = await f.run({ prompt: 'Search.' });
+    assert.equal(out.details.status, 'completed', JSON.stringify(out.details));
+    assert.match(read.content.map((c) => c.text).join(''), /TAIL_CANARY/, 'the child read its retained result in its worker');
+    assert.equal(readdirSync(outputs).filter((n) => n.endsWith('.txt')).length, 1, 'retained in the workers\' output store');
+    assert.ok(!existsSync(join(work, 'cache', 'mina', 'tool-results')), 'not in Pi\'s local cache');
+  } finally { await f.shutdown(); rmSync(work, { recursive: true, force: true }); }
+});
+
+test('mixed mode: an oversized mina_codemode output of a child is retained in the workers\' output store', { skip: needsSandbox || process.platform === 'darwin' }, async () => {
+  const work = tmp('workers');
+  const home = join(work, 'home'), outputs = join(work, 'outputs');
+  mkdirSync(home, { mode: 0o700 }); mkdirSync(outputs, { mode: 0o700 });
+  let result = null;
+  const f = await load((cwd) => ({ MINA_SUBAGENTS: 'sandbox', HOME: process.env.HOME, XDG_CACHE_HOME: join(work, 'cache'),
+    MINA_SUBAGENT_SANDBOX: JSON.stringify({ MINA_SANDBOX_PROJECT: cwd, MINA_SANDBOX_WRITE: JSON.stringify([cwd]), MINA_SANDBOX_NET: 'offline',
+      MINA_WORKER_HOME: home, MINA_WORKER_OUTPUTS: outputs }) }), [
+    fauxAssistantMessage(fauxToolCall('mina_codemode', { code: 'return "word ".repeat(30000);' }, { id: 'cm' }), { stopReason: 'toolUse' }),
+    (context) => { result = context.messages.find((m) => m.role === 'toolResult' && m.toolCallId === 'cm'); return fauxAssistantMessage('Child report.'); }]);
+  f.ctx.tools = [{ name: 'literature_search', label: 'search', description: 'search', parameters: { type: 'object', properties: {} },
+    execute: async () => ({ content: [{ type: 'text', text: 'hit' }], details: {} }) }];
+  try {
+    const out = await f.run({ prompt: 'Survey.', subagent_type: 'researcher' });
+    assert.equal(out.details.status, 'completed', JSON.stringify(out.details));
+    const receipt = result.details?.retainedResult;
+    assert.ok(receipt, JSON.stringify(result.content).slice(0, 300));
+    assert.ok(receipt.hostPath.startsWith(`${outputs}/`), receipt.hostPath);
+  } finally { await f.shutdown(); rmSync(work, { recursive: true, force: true }); }
 });
 
 test('host mode: children run Pi\'s native tools with the operator\'s permissions, and the receipt says so', async () => {

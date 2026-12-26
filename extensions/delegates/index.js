@@ -14,6 +14,7 @@ import { salvageBrief, repetitionError, REPETITION_RESUME_LIMIT } from './salvag
 import { createDelegateUI, renderAgentCall, renderAgentResult, renderChildCall, renderChildResult, clean } from './ui.mjs';
 import { createChildCodemodeTool, codemodeWorkersAvailable, CODEMODE_ALLOWLIST, CODEMODE_TOOL_NAME } from '../codemode/tool.mjs';
 import { createBudget, inGitWorkTree, parseFrontmatter, resolveBudget, stripBudget } from './budget.mjs';
+import { withRetentionEnv } from '../../lib/retained-tool-results.mjs';
 
 const KEY = Symbol.for('mina:delegates');
 const MANAGER = Symbol.for('pi-subagents:manager');
@@ -116,12 +117,12 @@ function startCommand(commands, runId, args) {
   commands.runs = [...commands.runs, { run_id: String(runId), command: clip(typeof args?.command === 'string' ? args.command : '', COMMAND_CHARS), status: 'running' }].slice(-RECENT_RUNS);
 }
 // A run without an exit status is interrupted when the child's run was aborted; otherwise it is classified from the status
-// line that Pi's bash tool appends to the end of its error.
+// line that Pi's bash tool appends to the end of its error, or from the error of a sandbox worker that hit its deadline.
 function endCommand(commands, runId, res, isError, aborted) {
   const s = res?.structuredContent;
   const tail = (Array.isArray(res?.content) ? res.content : []).filter((x) => x?.type === 'text').map((x) => x.text).join('\n').slice(-600);
   const exited = Number.isInteger(s?.exit_code);
-  const status = exited ? 'exited' : aborted || /Command aborted/.test(tail) ? 'interrupted' : /Command timed out after/.test(tail) ? 'timed_out'
+  const status = exited ? 'exited' : aborted || /Command aborted/.test(tail) ? 'interrupted' : /Command timed out after|Worker deadline exceeded/.test(tail) ? 'timed_out'
     : /terminated without an exit code/.test(tail) ? 'killed' : isError ? 'error' : 'no_exit_status';
   if (!exited) commands.no_exit++;
   else if (s.exit_code === 0) commands.exited_0++;
@@ -419,14 +420,17 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       if (!model) throw new Error('Requested child model is unavailable. No provider request was made.');
       const defs = transport.tools(ctx.cwd);
       const tools = defs.filter((t) => d.tools.includes(t.name));
-      // Existing research transports remain intact. Only these read-oriented tools can be inherited.
-      for (const t of ctx.tools ?? []) if (RESEARCH.has(t.name) && d.tools.includes(t.name)) tools.push(t);
+      // Existing research transports remain intact. Only these read-oriented tools can be inherited. In sandbox workers, an
+      // oversized result is retained in the workers' output store (an unsandboxed Pi's own store is out of their sight).
+      const inherit = (t) => (transport.mode !== 'sandbox' ? t
+        : { ...t, execute: (id, params, signal, onUpdate, c) => t.execute(id, params, signal, onUpdate, withRetentionEnv(c ?? ctx, transport.workerEnv)) });
+      for (const t of ctx.tools ?? []) if (RESEARCH.has(t.name) && d.tools.includes(t.name)) tools.push(inherit(t));
       // mina_codemode, when the role declares it: scripts over the child's own research tools, each in an offline codemode
       // worker. Only with sandbox workers (never host mode) and only when the child has a research tool to call. Each nested
       // call is recorded in the child's transcript and counted in its tool receipts under the tool's own name.
       const scriptable = tools.filter((t) => CODEMODE_ALLOWLIST.includes(t.name));
       if (d.tools.includes(CODEMODE_TOOL_NAME) && transport.mode === 'sandbox' && scriptable.length && codemode.available()) {
-        tools.push(codemode.create({ tools: scriptable, env,
+        tools.push(codemode.create({ tools: scriptable, env: transport.workerEnv,
           appendEntry: (type, data) => store.appendCustomEntry(type, data), getBranch: () => store.getBranch(),
           onCall: (name, res, isError) => { recordReceipt(r.receipts, name, res, isError); r.revision++; } }));
       }

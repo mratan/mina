@@ -70,6 +70,7 @@ test('salvage_from starts a fresh child of the same task with a brief from Mina\
     assert.match(brief, /stopped for repetition/);
     assert.match(brief, /literature_search \{"query":"a"\} -> ok/);
     assert.match(brief, /paper a/, 'a short excerpt of each result');
+    assert.doesNotMatch(brief, /\[turn \d+\/\d+/, 'the excerpts leave out the budget status line that Mina appended to a result');
     assert.match(brief, /Interim: paper a looks relevant\./, 'its last report');
     assert.match(brief, /Finish the survey\./, 'the parent\'s direction');
     assert.ok(!sent.includes('retry repeat retry'), 'the loop never reaches the fresh child');

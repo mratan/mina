@@ -3,6 +3,8 @@
 // The brief comes from Mina's records of the earlier child (its transcript): its task, its completed tool calls with short
 // result excerpts, and its last report. Stopped replies and their tool calls are left out, and the loop never enters it.
 
+import { stripBudget } from './budget.mjs';
+
 // After this many repetition failures in one task, Mina refuses a resume of its children.
 export const REPETITION_RESUME_LIMIT = 2;
 const MAX_CALLS = 80, ARGS = 300, EXCERPT = 200, TASK = 4000, REPORT = 3000;
@@ -40,7 +42,7 @@ export function salvageBrief(messages, source, direction) {
       if (!res) continue; // a call without a result did not complete
       let args;
       try { args = JSON.stringify(c.arguments ?? {}); } catch { args = '[arguments]'; }
-      const excerpt = flat(textOf(res.content));
+      const excerpt = flat(textOf(stripBudget(res.content))); // without the status line that Mina appended
       calls.push(`${c.name} ${cut(args, ARGS)} -> ${res.isError ? 'error' : 'ok'}${excerpt ? `: ${cut(excerpt, EXCERPT)}` : ''}`);
     }
   }

@@ -57,6 +57,7 @@ In `--full` and `--fast`, also with `--nosandbox`, Mina's `mina_codemode` runs s
 | `MINA_SANDBOX=0` | The same as `--nosandbox`. |
 | `MINA_SUBAGENTS=sandbox\|host\|off` | The same as `--subagents` ([subagents](#subagents)). |
 | `MINA_MAX_SUBAGENTS=N` | The maximum number of subagents that run at the same time. The default is 8. |
+| `MINA_COMMAND_TIMEOUT_S=N` | The limit in seconds of a sandboxed command when the agent gives no timeout. The default is 120 ([limits](#limits-and-instances)). |
 | `MINA_HOST=0` | Disables the host broker for this launch. |
 | `MINA_TUNING_FILE=path.json` | Replaces the tuning file of the model. |
 | `MINA_MODELS_DIR=folder` | The folder of your own tuning files. The default is `~/.config/mina/models/`. |
@@ -462,6 +463,7 @@ Put permanent sandbox settings in `~/.config/mina/sandbox.json`:
   "write": ["~/analysis-output"],
   "hide": ["~/private-notes"],
   "network": "open",
+  "commandTimeoutS": 900,
   "limits": { "memoryBytes": 34359738368, "cpuPercent": 800, "maxProcesses": 1024, "maxWallS": 86400 }
 }
 ```
@@ -491,6 +493,9 @@ A changed setting applies to new instances.
 To raise the limit of a running instance on Linux, use `systemctl --user set-property --runtime mina-ID.scope TasksMax=N`, where `mina status` shows the ID.
 
 Each command of the agent has a default limit of 120 seconds when the agent gives no timeout.
+The `bash` tool and the system prompt tell the agent this limit. For long builds and test suites, the agent gives a larger `timeout`.
+To change the default, set `"commandTimeoutS": 900` in `~/.config/mina/sandbox.json`, or set `MINA_COMMAND_TIMEOUT_S`. The variable has priority over the file.
+The change applies to new instances. An invalid value in the file stops the launch. An invalid variable refuses each command that has no timeout.
 A command can write a maximum of 92 MiB of output.
 
 - `mina status` lists the instances, their state, and their limits.
@@ -656,7 +661,7 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 | Mina starts on an unexpected model, or reports that a model is not found | Select a model with `--model` or `MINA_MODEL`, or set Pi's default model ([models](models.md#select-a-model)). |
 | The agent cannot write a file outside the project | Restart with `--sandbox-write PATH` for that specific folder. |
 | The agent cannot see a host folder | Allow its `mina_sandbox_request`, or decide it with `/mina-sandbox`. |
-| A command stops after 120 seconds | The agent must give a longer timeout to its command. |
+| A command stops after 120 seconds | The agent must give a longer timeout to its command. To change the default, set `commandTimeoutS` in `sandbox.json` ([limits](#limits-and-instances)). |
 | A goal stops and waits | It paused at a limit or after runs without progress. Type `/goal resume`. |
 | The first reply of a local model takes minutes | Use `--fast` or `--lean`. A long conversation that left the cache of the server is read again once. |
 | A literature tool reports that a server stopped | Run `npm run literature:install` again. |

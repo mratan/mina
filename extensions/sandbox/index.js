@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { sandboxAvailable, insideAny, REPO, sandboxSettingsFromEnv, checkReadGrant, MACOS } from '../../sandbox/sandbox.mjs';
 import { createEgressProxy } from '../../lib/egress-proxy.mjs';
 import { oneDialog } from '../../lib/dialog-lock.mjs';
-import { runFileOperation, workerBashOperations } from '../../sandbox/worker-client.mjs';
+import { runFileOperation, workerBashOperations, commandTimeout, DEFAULT_COMMAND_TIMEOUT_S } from '../../sandbox/worker-client.mjs';
 import { createSandboxTools } from './tools.mjs';
 
 export function sandboxSettings(env = process.env) {
@@ -19,7 +19,7 @@ const ALLOW = 'Allow read-only access until mina exits';
 const DENY = 'Deny';
 
 // What the agent's commands and file tools can see, from the live settings (read grants included).
-export function sandboxNote(s, readable, { macos = MACOS, home = process.env.MINA_WORKER_HOME } = {}) {
+export function sandboxNote(s, readable, { macos = MACOS, home = process.env.MINA_WORKER_HOME, timeoutS = DEFAULT_COMMAND_TIMEOUT_S } = {}) {
   const list = (xs) => (xs.length ? xs.join(', ') : 'none');
   const paths = macos
     ? 'Other host paths are refused ("Operation not permitted"). '
@@ -28,7 +28,9 @@ export function sandboxNote(s, readable, { macos = MACOS, home = process.env.MIN
     : 'Other host paths do not exist for them ("No such file or directory"). HOME is /home/mina and lasts only until mina exits; '
       + '/tmp is emptied after every command; ';
   return `Your commands and file tools see: writable ${list(s.writable)}; read-only ${list(readable)}; and read-only system software. `
-    + paths + 'environment variables you set last only for that command. Keep what must last in a writable folder.\n'
+    + paths + 'environment variables you set last only for that command. Keep what must last in a writable folder. '
+    + (timeoutS === null ? 'MINA_COMMAND_TIMEOUT_S is invalid: a command without a timeout is refused.\n'
+      : `A command without a timeout stops after ${timeoutS} seconds: give bash a larger timeout for long builds and test suites.\n`)
     + 'If the task needs a file or folder outside these, ask with mina_sandbox_request: read-only access, decided by the user, applied from your '
     + 'next command (subagents and checks included) until mina exits. Write access elsewhere needs the user to restart mina with '
     + '--sandbox-write PATH: say which path and why.';
@@ -49,6 +51,7 @@ export default function minaSandbox(pi, { env = process.env, available = sandbox
   // Read grants. Every command and file operation builds its sandbox from env (sandbox/worker-client.mjs), and subagents
   // and goal checks read the same env, so a grant applies from the next call until mina exits. Only the user grants.
   const readable = () => sandboxSettingsFromEnv(env).readable;
+  const noteTimeout = () => { try { return commandTimeout(env); } catch { return null; } };
   const privateRoots = () => { try { return JSON.parse(env.MINA_SANDBOX_PRIVATE ?? '[]'); } catch { return []; } };
   const pending = [];
   const scanned = [];                                                                  // paths whose scan passed in this session
@@ -109,7 +112,7 @@ export default function minaSandbox(pi, { env = process.env, available = sandbox
   pi.registerCommand?.('mina-sandbox', {
     description: 'Decide the agent\'s queued read requests, or show what its commands can read and write',
     handler: async (_args, ctx) => {
-      if (!pending.length) { ctx?.ui?.notify?.(`mina sandbox: no request is waiting.\n${sandboxNote(s, readable())}`, 'info'); return; }
+      if (!pending.length) { ctx?.ui?.notify?.(`mina sandbox: no request is waiting.\n${sandboxNote(s, readable(), { timeoutS: noteTimeout() })}`, 'info'); return; }
       if (!ctx?.hasUI) { ctx?.ui?.notify?.('mina: /mina-sandbox needs the interactive dialog.', 'error'); return; }
       while (pending.length) {
         const req = pending[0];
@@ -122,7 +125,7 @@ export default function minaSandbox(pi, { env = process.env, available = sandbox
   });
   pi.on('before_agent_start', (event) => {
     const o = event.systemPromptOptions;
-    if (o) o.sections = { ...(o.sections ?? {}), sandbox: sandboxNote(s, readable()) };
+    if (o) o.sections = { ...(o.sections ?? {}), sandbox: sandboxNote(s, readable(), { timeoutS: noteTimeout() }) };
     return undefined;
   });
   let proxy = null;

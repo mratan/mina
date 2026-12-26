@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { renderSandboxCall, renderSandboxResult } from './renderers.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { runFileOperation, workerBashOperations } from '../../sandbox/worker-client.mjs';
+import { runFileOperation, workerBashOperations, commandTimeout } from '../../sandbox/worker-client.mjs';
 import { MACOS } from '../../sandbox/sandbox.mjs';
 
 // grep, find and ls as fixed commands through a bash tool, so they have the same parameters and limits wherever bash runs.
@@ -21,6 +21,15 @@ export function createSearchTools(bash, cwd, describe) {
         ? `find ${path} -type f -name ${quote(args.pattern ?? '*')}` : `grep -RnE -- ${quote(args.pattern)} ${path}`;
       return bash.execute(id, { command: `${command} | head -n ${limit} | head -c 40000` }, signal, update, ctx);
     } }));
+}
+
+// Pi's schema says the timeout has no default; in a worker it has one (commandTimeout), so the model must be told.
+function withTimeoutDefault(tool, env) {
+  let limit;
+  try { limit = `${commandTimeout(env)} seconds`; } catch { limit = 'invalid (MINA_COMMAND_TIMEOUT_S)'; }
+  const timeout = { ...tool.parameters.properties.timeout, description: `Timeout in seconds. Without it, the command stops after ${limit}. `
+    + 'Give a larger value for long builds, test suites and downloads (for example 900).' };
+  return { ...tool, parameters: { ...tool.parameters, properties: { ...tool.parameters.properties, timeout } } };
 }
 
 export function createSandboxTools({ cwd = process.cwd(), env = process.env, getEgressSocket = () => null } = {}) {
@@ -41,7 +50,7 @@ export function createSandboxTools({ cwd = process.cwd(), env = process.env, get
     createReadToolDefinition(cwd, { operations: { readFile, access, detectImageMimeType } }),
     createWriteToolDefinition(cwd, { operations: { writeFile, mkdir: (path) => file('mkdir', { path }) } }),
     createEditToolDefinition(cwd, { operations: { readFile, writeFile, access } }),
-    createBashToolDefinition(cwd, { operations: workerBashOperations({ env, getEgressSocket }), exposeSessionEnvironment: false }),
+    withTimeoutDefault(createBashToolDefinition(cwd, { operations: workerBashOperations({ env, getEgressSocket }), exposeSessionEnvironment: false }), env),
   ];
   tools.push(...createSearchTools(tools.find((tool) => tool.name === 'bash'), cwd, (name) => `Read-only ${name} through the same isolated worker.`));
   return tools.map((tool) => { const execute = tool.execute;

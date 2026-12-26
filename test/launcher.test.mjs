@@ -502,3 +502,16 @@ test('PI_BUILTINS is the list of the pinned Pi', async () => {
   const { builtInExtensions } = await import(join(REPO, 'node_modules/@earendil-works/pi-coding-agent/dist/extensions/index.js'));
   assert.deepEqual(builtInExtensions.map((e) => e.name), [...PI_BUILTINS]);
 });
+
+test('commandTimeoutS in the sandbox configuration becomes MINA_COMMAND_TIMEOUT_S; the variable wins; a bad value refuses', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mina-cfg-')), file = join(dir, 'sandbox.json');
+  const env = { ...codex, MINA_SANDBOX_CONFIG: file, XDG_CACHE_HOME: mkdtempSync(join(tmpdir(), 'mina-cache-')) };
+  const p = plan([], env);
+  assert.equal(layerEnv(p, env).MINA_COMMAND_TIMEOUT_S, undefined);
+  writeFileSync(file, JSON.stringify({ commandTimeoutS: 900 }));
+  assert.equal(layerEnv(p, env).MINA_COMMAND_TIMEOUT_S, '900');
+  assert.equal(layerEnv(p, { ...env, MINA_COMMAND_TIMEOUT_S: '60' }).MINA_COMMAND_TIMEOUT_S, undefined);   // passes through as set
+  writeFileSync(file, JSON.stringify({ commandTimeoutS: '15m' }));
+  assert.throws(() => layerEnv(p, env), /invalid commandTimeoutS/);
+  rmSync(dir, { recursive: true });
+});

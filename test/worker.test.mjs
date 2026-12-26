@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { createEgressProxy } from '../lib/egress-proxy.mjs';
-import { runFileOperation, runWorker, workerRefusal } from '../sandbox/worker-client.mjs';
+import { runFileOperation, runWorker, workerRefusal, commandTimeout, DEFAULT_COMMAND_TIMEOUT_S } from '../sandbox/worker-client.mjs';
 import { createSandboxTools } from '../extensions/sandbox/tools.mjs';
 import { validateWritableRoots } from '../sandbox/sandbox.mjs';
 import { needsSandbox } from './capabilities.mjs';
@@ -328,4 +328,29 @@ test('truncated model bash output remains readable from a later worker and persi
     assert.ok(out.details.retainedOutput.startsWith(outputs));
     assert.equal(readFileSync(out.details.retainedOutput).length, bytes.length);
   } finally { rmSync(f.cwd, { recursive: true }); rmSync(outputs, { recursive: true }); }
+});
+
+test('the default command limit: 120 s, MINA_COMMAND_TIMEOUT_S changes it, an invalid value refuses', () => {
+  assert.equal(commandTimeout({}), DEFAULT_COMMAND_TIMEOUT_S);
+  assert.equal(DEFAULT_COMMAND_TIMEOUT_S, 120);
+  assert.equal(commandTimeout({ MINA_COMMAND_TIMEOUT_S: ' 900 ' }), 900);
+  assert.equal(commandTimeout({ MINA_COMMAND_TIMEOUT_S: '1.5' }), 1.5);
+  for (const bad of ['0', '-5', 'abc', '15m', '9999999999']) assert.throws(() => commandTimeout({ MINA_COMMAND_TIMEOUT_S: bad }), /MINA_COMMAND_TIMEOUT_S must be/);
+  // The model is told the real default, not Pi's "no default timeout".
+  const describe = (env) => createSandboxTools({ cwd: '/project', env }).find((t) => t.name === 'bash').parameters.properties.timeout.description;
+  assert.match(describe({}), /stops after 120 seconds/);
+  assert.match(describe({ MINA_COMMAND_TIMEOUT_S: '900' }), /stops after 900 seconds/);
+  assert.match(describe({ MINA_COMMAND_TIMEOUT_S: 'x' }), /invalid/);
+  assert.doesNotMatch(describe({}), /no default/);
+});
+
+test('a bash call without a timeout gets MINA_COMMAND_TIMEOUT_S; its own timeout wins', { skip: needsSandbox }, async () => {
+  const f = fixture();
+  try {
+    const bash = (env) => createSandboxTools({ ...f, env: { ...f.env, ...env } }).find((t) => t.name === 'bash');
+    await assert.rejects(bash({ MINA_COMMAND_TIMEOUT_S: '1' }).execute('slow', { command: 'sleep 5' }), /deadline exceeded \(1s\)/);
+    const out = await bash({ MINA_COMMAND_TIMEOUT_S: '1' }).execute('given', { command: 'sleep 2; printf done', timeout: 10 });
+    assert.match(out.content[0].text, /done/);
+    await assert.rejects(bash({ MINA_COMMAND_TIMEOUT_S: 'x' }).execute('bad', { command: 'true' }), /MINA_COMMAND_TIMEOUT_S must be/);
+  } finally { rmSync(f.cwd, { recursive: true }); }
 });

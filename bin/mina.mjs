@@ -344,6 +344,14 @@ export function layerEnv(p, env = process.env, { home = homedir(), repoKeys = jo
     if (dir) out.PI_RESEARCH_KEYS_DIR = dir;
   }
   if (p.sandbox) Object.assign(out, { MINA_SANDBOX: '1', ...workerVars(p.sandbox) });
+  // The default limit of a worker command (sandbox/worker-client.mjs commandTimeout); the variable wins over the file.
+  if ((p.sandbox || p.subagents?.mode === 'sandbox') && !env.MINA_COMMAND_TIMEOUT_S?.trim()) {
+    const t = sandbox.loadConfig(home, env).commandTimeoutS;
+    if (t !== undefined) {
+      if (typeof t !== 'number' || !(t > 0) || t * 1000 > 2_147_483_647) throw new Error(`mina: invalid commandTimeoutS in the sandbox configuration: ${JSON.stringify(t)} (positive seconds)`);
+      out.MINA_COMMAND_TIMEOUT_S = String(t);
+    }
+  }
   if (p.subagents && p.subagents.mode !== 'off') out.MINA_SUBAGENTS = p.subagents.mode;
   if (!p.skipped?.includes('hot-compact') && !env.PI_HOT_COMPACT_CONFIG) {
     const user = readJson(join(agentDir(env), 'hot-compact.json')) ?? {};

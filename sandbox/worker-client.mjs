@@ -146,8 +146,19 @@ export async function runFileOperation(action, args, options = {}) {
   return reply.result;
 }
 
+// The limit of a command for which the agent gives no timeout. MINA_COMMAND_TIMEOUT_S (or "commandTimeoutS" in
+// sandbox.json, which the launcher passes as that variable) changes it. Read at each call: an invalid value refuses the call.
+export const DEFAULT_COMMAND_TIMEOUT_S = 120;
+export function commandTimeout(env = process.env) {
+  const raw = env.MINA_COMMAND_TIMEOUT_S?.trim();
+  if (!raw) return DEFAULT_COMMAND_TIMEOUT_S;
+  const n = /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : NaN;
+  if (!(n > 0) || n * 1000 > 2_147_483_647) throw new Error(`MINA_COMMAND_TIMEOUT_S must be a positive number of seconds, not "${raw}".`);
+  return n;
+}
+
 export function workerBashOperations({ env = process.env, getEgressSocket = () => null } = {}) {
-  return { exec: (command, cwd, options) => runWorker(['/bin/bash', '--noprofile', '--norc', '-c', command], {
-    ...options, cwd, env, network: env.MINA_SANDBOX_NET ?? 'open', egressSocket: getEgressSocket(),
+  return { exec: async (command, cwd, options = {}) => runWorker(['/bin/bash', '--noprofile', '--norc', '-c', command], {
+    ...options, timeout: options.timeout ?? commandTimeout(env), cwd, env, network: env.MINA_SANDBOX_NET ?? 'open', egressSocket: getEgressSocket(),
   }) };
 }

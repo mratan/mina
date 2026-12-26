@@ -56,6 +56,23 @@ test('a real instance deadline stops only its owned scope', { skip: needsSystemd
   } finally { await stopInstance(instance); }
 });
 
+test('an OOM kill inside the instance kills only the largest process, not the whole scope', { skip: needsSystemd }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mina-instance-oom-'));
+  const instance = createInstance({ cwd: dir, stateDir: join(dir, 'state'), limits: {
+    maxWallS: 60, memoryBytes: 128 * 1024 ** 2, maxProcesses: 32, cpuPercent: 100,
+  } });
+  // The child touches 512 MiB in a 128 MiB scope; the parent (standing in for the agent) must outlive its OOM kill.
+  const hog = `${process.execPath} -e 'const a = []; for (let i = 0; i < 32; i++) a.push(Buffer.alloc(16 << 20, 1))'`;
+  try {
+    const result = await run(scopeCommand(instance, ['/bin/bash', '-c', `${hog}; echo child=$?; sleep 3; echo survived`]),
+      { timeout: 30_000 });
+    if (result.stdout.includes('child=0')) return t.skip('swap absorbed the allocation; no OOM kill to test');
+    assert.match(result.stdout, /survived/, `systemd stopped the whole scope after the OOM kill (${result.error?.signal ?? result.error})`);
+    assert.match(result.stdout, /child=137/, result.stderr);
+    assert.equal(result.error, null, result.stderr);
+  } finally { await stopInstance(instance); }
+});
+
 test('explicit stop verifies its cgroup is empty, including detached descendants', { skip: needsSystemd }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mina-instance-stop-'));
   const instance = createInstance({ cwd: dir, stateDir: join(dir, 'state'), limits: {

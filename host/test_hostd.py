@@ -202,6 +202,22 @@ class Broker:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
+@unittest.skipUnless(not DARWIN and os.access('/usr/local/bin/mina-bwrap', os.X_OK), 'needs the Ubuntu Mina bubblewrap helper')
+class UbuntuSandboxSessionTest(unittest.TestCase):
+    def test_host_session_accepts_mina_bwrap_but_not_its_workers(self):
+        b = Broker()
+        self.addCleanup(b.cleanup)
+        b.config({'classes': {'observe': 'allow'}})
+        b.start()
+        req = {'op': 'capabilities', 'grant': b.open_session()}
+        outer = ['/usr/local/bin/mina-bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--']
+        out = b.raw(req, via=outer)
+        self.assertTrue(out['ok'], out)
+        out = b.raw(req, via=[*outer, '/bin/sh', '-c', '"$@"; true', 'worker'])
+        self.assertFalse(out['ok'], out)
+        self.assertEqual(out['error']['code'], 'UNAUTHENTICATED', out)
+
+
 def flock_holder(path, seconds=60):
     """A stand-in for a production campaign runner holding a lock (flock(1), as a campaign runner's fcntl.flock would)."""
     p = subprocess.Popen([*FLOCK, '-x', path, 'sleep', str(seconds)], start_new_session=True)

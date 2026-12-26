@@ -333,6 +333,17 @@ NOT_MINA = ('the caller is not the Mina process of this session (a command run b
             'the host session)')
 
 
+def mina_bwrap_peer(pid):
+    # Same installed helper as OUTER_BWRAP_CANDIDATE in sandbox/sandbox.mjs. A process name alone
+    # does not identify this helper; compare the running executable with the root-owned file.
+    try:
+        helper = os.lstat('/usr/local/bin/mina-bwrap')
+        return (stat.S_ISREG(helper.st_mode) and helper.st_uid == 0 and not helper.st_mode & 0o022
+                and os.path.samestat(helper, os.stat(f'/proc/{pid}/exe')))
+    except OSError:
+        return False
+
+
 def session_for(grant, pid):
     sessions = hostlib.read_json(SESSIONS, {})
     sid = hashlib.sha256(grant.encode()).hexdigest()[:16] if grant else None
@@ -350,7 +361,8 @@ def session_for(grant, pid):
         parent = hostlib.proc_stat(st['ppid'])
         lp = s['launcher']['pid']
         direct = st['ppid'] == lp
-        via_bwrap = bool(parent) and parent['ppid'] == lp and parent['comm'] == 'bwrap'
+        via_bwrap = bool(parent) and parent['ppid'] == lp and (
+            parent['comm'] == 'bwrap' or (parent['comm'] == 'mina-bwrap' and mina_bwrap_peer(st['ppid'])))
         why = None if direct or via_bwrap else NOT_MINA
     if why:
         raise Refusal('UNAUTHENTICATED', why)

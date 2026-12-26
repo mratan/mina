@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import codexUsage, { applies, accountId, duration, format, claudeApplies, formatClaude, formatClaudeCode, claudeCodeLabels, readClaudeProfiles } from '../extensions/codex-usage/index.js';
+import codexUsage, { applies, accountId, duration, format, claudeApplies, formatClaude, formatClaudeCode, claudeCodeLabels, readClaudeProfiles,
+  claudeCodeUsageInfo, claudeCodeEnv, fetchClaudeCodeUsage } from '../extensions/codex-usage/index.js';
+import { createJiti } from 'jiti';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,18 +66,19 @@ test('Claude format: active limits with countdowns; inactive scoped limits hidde
   assert.equal(formatClaude({}, NOW), undefined);
 });
 
-function harness({ oauth = true, model = codex } = {}) {
-  const handlers = {}, status = [], urls = [], headers = [], credentialReads = [];
+// claudeCodeUsage: the Claude Code usage request (a double; by default it answers nothing, as without the SDK request).
+function harness({ oauth = true, model = codex, claudeCodeUsage = async () => null, now = () => NOW } = {}) {
+  const handlers = {}, status = [], urls = [], headers = [], credentialReads = [], usageCalls = [];
   const pi = { on: (name, fn) => { (handlers[name] ??= []).push(fn); } };
   const fetch = async (url, init) => { urls.push(url); headers.push(init?.headers ?? {});
     return { ok: true, json: async () => (url.includes('/api/oauth/usage') ? CLAUDE_REPLY : REPLY) }; };
-  codexUsage(pi, { fetch, now: () => NOW, claudeProfiles: PROFILES });
+  codexUsage(pi, { fetch, now, claudeProfiles: PROFILES, claudeCodeUsage: async (a) => { usageCalls.push(a); return claudeCodeUsage(a); } });
   const modelRegistry = registry(oauth);
   const getApiKey = modelRegistry.getApiKeyForProvider;
   modelRegistry.getApiKeyForProvider = async (provider) => { credentialReads.push(provider); return getApiKey(provider); };
   const ctx = { hasUI: true, model, modelRegistry, ui: { setStatus: (k, t) => status.push([k, t]) } };
   const emit = (name, event, c) => { for (const fn of handlers[name] ?? []) fn(event, c); };
-  return { handlers, emit, status, urls, headers, credentialReads, ctx };
+  return { handlers, emit, status, urls, headers, credentialReads, usageCalls, ctx };
 }
 const settle = () => new Promise((r) => setTimeout(r, 10));
 
@@ -212,7 +215,7 @@ test('concurrent late Claude Code events update only their account cache, not th
   assert.equal(h.status.length, beforeHome);
   assert.equal(last(), 'Claude Work 5h 33%');
   h.emit('model_select', { model: claudeHome, previousModel: claudeWork }, homeCtx);
-  assert.equal(last(), 'Claude Home wk 99%');
+  assert.equal(last(), 'Claude Home 5h 7% ↺4h00m · wk 99%', 'an event updates the windows it names and keeps the others');
   h.emit('model_select', { model: claudeSdk, previousModel: claudeHome }, { ...h.ctx, model: claudeSdk });
   assert.equal(last(), 'Claude Code 5h 22% ↺1h10m', 'unselected legacy events are cached independently too');
 });
@@ -248,4 +251,117 @@ test('Claude Code labels come from the owner\'s claude-sdk.json profiles', () =>
     writeFileSync(join(agent, 'claude-sdk.json'), '{');
     assert.deepEqual(readClaudeProfiles({ PI_CODING_AGENT_DIR: agent }), []);
   } finally { rmSync(agent, { recursive: true, force: true }); }
+});
+
+// The usage reply of the Claude Agent SDK 0.3.358 (usage_EXPERIMENTAL…, 2026-12-26, an enterprise plan): percent, ISO times,
+// many null windows.
+const SDK_USAGE = { subscription_type: 'enterprise', rate_limits_available: true, rate_limits: {
+  five_hour: { utilization: 80, resets_at: new Date(NOW + 70 * 60_000).toISOString() },
+  seven_day: { utilization: 12, resets_at: new Date(NOW + 3 * 86400_000).toISOString() },
+  seven_day_oauth_apps: { utilization: 0, resets_at: new Date(NOW + 3 * 86400_000).toISOString() },
+  seven_day_opus: null, seven_day_sonnet: null, extra_usage: { utilization: null } } };
+
+test('Claude Code usage reply: percent and ISO times become the windows of a rate-limit event; no plan limits, nothing', () => {
+  const info = claudeCodeUsageInfo(SDK_USAGE);
+  assert.equal(formatClaudeCode(info, NOW), 'Claude Code 5h 80% ↺1h10m · wk 12% ↺3d0h');
+  assert.equal(formatClaudeCode(claudeCodeUsageInfo({ ...SDK_USAGE, rate_limits: { five_hour: { utilization: 100, resets_at: null } } }), NOW),
+    'Claude Code limit reached · 5h 100%');
+  assert.equal(claudeCodeUsageInfo({ rate_limits_available: false, rate_limits: null }), null);
+  assert.equal(claudeCodeUsageInfo({ rate_limits_available: true, rate_limits: { seven_day_opus: null } }), null);
+  assert.equal(claudeCodeUsageInfo(null), null);
+});
+
+test('a claude-sdk session asks Claude Code for its limits at the start, so both windows show before the first reply', async () => {
+  let t = NOW;
+  const h = harness({ model: claudeSdk, claudeCodeUsage: async () => SDK_USAGE, now: () => t });
+  const last = () => h.status.filter(([k]) => k === 'claude-code-usage').at(-1)?.[1];
+  h.emit('session_start', {}, h.ctx);
+  await settle();
+  assert.deepEqual(h.usageCalls, [{ provider: 'claude-sdk', configDir: undefined }]);
+  assert.equal(last(), 'Claude Code 5h 80% ↺1h10m · wk 12% ↺3d0h');
+  // A reply's frame has only the five-hour window: it updates that one and keeps the weekly one.
+  h.emit('provider_stream_event', { provider: 'claude-sdk', data: TEAM_PLAN }, h.ctx);
+  assert.equal(last(), 'Claude Code 5h 22% ↺1h10m · wk 12% ↺3d0h');
+  // After a turn: at most every two minutes. A model change on the same account does not ask again within five minutes.
+  h.emit('agent_end', {}, h.ctx); await settle();
+  assert.equal(h.usageCalls.length, 1);
+  h.emit('model_select', { model: { ...claudeSdk, id: 'claude-opus-5-6' }, previousModel: claudeSdk }, h.ctx); await settle();
+  assert.equal(h.usageCalls.length, 1);
+  t += 61_000; h.emit('agent_end', {}, h.ctx); await settle();
+  assert.equal(h.usageCalls.length, 1);
+  t += 60_000; h.emit('agent_end', {}, h.ctx); await settle();
+  assert.equal(h.usageCalls.length, 2);
+  assert.equal(last(), 'Claude Code 5h 80% ↺1h08m · wk 12% ↺2d23h', 'the reply replaces both windows');
+  h.emit('session_shutdown', {}, h.ctx);
+});
+
+test('each Claude Code account is asked with its own config folder; other providers and print mode ask nothing', async () => {
+  const h = harness({ model: claudeWork, claudeCodeUsage: async ({ provider }) => (provider === 'claude-sdk-work' ? SDK_USAGE : null) });
+  const last = () => h.status.filter(([k]) => k === 'claude-code-usage').at(-1)?.[1];
+  h.emit('session_start', {}, h.ctx); await settle();
+  assert.equal(last(), 'Claude Work 5h 80% ↺1h10m · wk 12% ↺3d0h');
+  h.emit('model_select', { model: claudeHome, previousModel: claudeWork }, { ...h.ctx, model: claudeHome }); await settle();
+  assert.equal(last(), undefined, 'another account never borrows the usage');
+  assert.deepEqual(h.usageCalls, [{ provider: 'claude-sdk-work', configDir: '/home/user/.claude-work' },
+    { provider: 'claude-sdk-home', configDir: '/home/user/.claude-home' }]);
+  h.emit('session_shutdown', {}, h.ctx);
+  for (const o of [{ model: codex }, { model: claude }, { model: local }]) {
+    const other = harness({ ...o, claudeCodeUsage: async () => SDK_USAGE });
+    other.emit('session_start', {}, other.ctx); await settle();
+    assert.deepEqual(other.usageCalls, []);
+    other.emit('session_shutdown', {}, other.ctx);
+  }
+  const print = harness({ model: claudeSdk, claudeCodeUsage: async () => SDK_USAGE });
+  print.emit('session_start', {}, { ...print.ctx, hasUI: false }); await settle();
+  assert.deepEqual(print.usageCalls, []);
+});
+
+test('a failed or missing Claude Code usage request keeps the event data, and is not asked again within five minutes', async () => {
+  let t = NOW;
+  const h = harness({ model: claudeSdk, claudeCodeUsage: async () => { throw new Error('spawn failed'); }, now: () => t });
+  const last = () => h.status.filter(([k]) => k === 'claude-code-usage').at(-1)?.[1];
+  h.emit('session_start', {}, h.ctx); await settle();
+  assert.equal(last(), undefined);
+  h.emit('provider_stream_event', { provider: 'claude-sdk', data: TEAM_PLAN }, h.ctx);
+  assert.equal(last(), 'Claude Code 5h 22% ↺1h10m');
+  t += 2 * 60_000; h.emit('model_select', { model: { ...claudeSdk, id: 'x' }, previousModel: claudeSdk }, h.ctx); await settle();
+  assert.equal(h.usageCalls.length, 1);
+  t += 4 * 60_000; h.emit('model_select', { model: claudeSdk, previousModel: { ...claudeSdk, id: 'x' } }, h.ctx); await settle();
+  assert.equal(h.usageCalls.length, 2);
+  assert.equal(last(), 'Claude Code 5h 22% ↺1h04m');
+  h.emit('session_shutdown', {}, h.ctx);
+});
+
+test('the Claude Code usage request: no prompt, no settings, the account environment, and the process always closed', async () => {
+  const seen = [];
+  const sdk = (usage) => ({ query: ({ prompt, options }) => { const q = { closed: 0, close() { q.closed++; } }; seen.push({ prompt, options, q });
+    if (usage) q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = usage; return q; } });
+  const env = { HOME: '/home/user', PATH: '/bin', PI_CODING_AGENT_DIR: '/nonexistent', ANTHROPIC_API_KEY: 'sk-test' };
+  assert.equal(await fetchClaudeCodeUsage({ env, sdk: sdk(async (o) => { assert.deepEqual(o, { skipBehaviors: true }); return SDK_USAGE; }) }), SDK_USAGE);
+  assert.equal(await fetchClaudeCodeUsage({ env, configDir: '/home/user/.claude-work', sdk: sdk(null) }), null, 'no experimental request: null');
+  await assert.rejects(fetchClaudeCodeUsage({ env, timeoutMs: 20, sdk: sdk(() => new Promise(() => {})) }), /timeout/);
+  for (const { options, q } of seen) {
+    assert.deepEqual(options.settingSources, []);
+    assert.equal(options.persistSession, false);
+    assert.equal(options.abortController.signal.aborted, true, 'the process is stopped');
+    assert.equal(q.closed, 1);
+    assert.equal(options.env.ANTHROPIC_API_KEY, undefined);
+  }
+  assert.equal(seen[1].options.env.CLAUDE_CONFIG_DIR, '/home/user/.claude-work');
+  const first = await seen[0].prompt.next();
+  assert.equal(first.done, true, 'the prompt ends without a message');
+});
+
+test('the Claude Code environment matches pi-claude-subscription\'s, for the default login and for an account profile', async () => {
+  const { childEnv } = await createJiti(import.meta.url).import('../node_modules/pi-claude-subscription/src/session.ts');
+  const base = { HOME: '/home/user', PATH: '/bin', ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'https://x', CLAUDE_CODE_OAUTH_TOKEN: 't',
+    CLAUDE_CODE_USE_BEDROCK: '1', OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel', CLAUDE_CODE_ENABLE_TELEMETRY: '1', CLAUDECODE: '1',
+    CLAUDE_CODE_SESSION_ACCESS_TOKEN: 's', DO_NOT_TRACK: '0' };
+  const SDK_ONLY = ['CLAUDE_AGENT_SDK_CLIENT_APP', 'DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'MAX_MCP_OUTPUT_TOKENS', 'MCP_TOOL_TIMEOUT',
+    'CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_DISABLE_CLAUDE_MDS'];
+  for (const configDir of [undefined, '/home/user/.claude-work']) {
+    const theirs = childEnv(base, { configDir }), ours = claudeCodeEnv(base, configDir);
+    const defined = (e) => Object.fromEntries(Object.entries(e).filter(([k, v]) => v !== undefined && !SDK_ONLY.includes(k)));
+    assert.deepEqual(defined(ours), defined(theirs), configDir ?? 'default login');
+  }
 });

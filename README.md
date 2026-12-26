@@ -28,7 +28,7 @@ Mina supports these systems:
 | Linux | A systemd user session, cgroup v2, and [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`). On Ubuntu, also a one-time AppArmor setup with `sudo` (step 1). |
 | macOS | macOS 27 "Golden Gate", version 27.2 or later, on Apple silicon, with the Command Line Tools (`xcode-select --install`) |
 
-The core requires Node.js 22 or newer on Linux, or Node.js 24 or newer on macOS.
+The core requires Node.js 22.19.0 or newer on Linux, or Node.js 24 or newer on macOS.
 The research tools require [uv](https://docs.astral.sh/uv/) and Node.js 24 or newer.
 [SearXNG](https://docs.searxng.org/) also requires [Podman](https://podman.io).
 On macOS, Homebrew supplies these packages: `brew install node uv podman`.

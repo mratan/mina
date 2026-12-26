@@ -159,8 +159,8 @@ test('extension: mina_host is activated when a continued transcript did not decl
   await b.close();
 });
 
-// The same with the pinned Pi itself: its transcript restore does not activate a tool registered later.
-test('real pi: a continued transcript without mina_host gets it at session_start; a plain later tool stays inactive', () => {
+// Pi 1.12 keeps recorded tools and activates new extension tools that the transcript never mentioned.
+test('real pi: a continued transcript keeps its tools and gets newly registered tools, including mina_host', () => {
   const root = mkdtempSync(join(tmpdir(), 'mina-host-resume-'));
   const project = join(root, 'project'), sessions = join(root, 'sessions');
   mkdirSync(project); mkdirSync(sessions); mkdirSync(join(root, 'agent'));
@@ -195,7 +195,7 @@ test('real pi: a continued transcript without mina_host gets it at session_start
     return JSON.parse(r.stdout.trim().split('\n').at(-1));
   };
   try {
-    assert.deepEqual(run('probe'), { restored: true, mina_host: false, probe_tool: false, registered: ['probe_tool'] }, 'pi keeps the transcript loadout');
+    assert.deepEqual(run('probe'), { restored: true, mina_host: false, probe_tool: true, registered: ['probe_tool'] });
     assert.deepEqual(run('host'), { restored: true, mina_host: true, probe_tool: false, registered: ['mina_host'] });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -193,6 +193,9 @@ test('the extension registers labeled providers while preserving the original ro
   try {
     extension({ registerProvider: (id, config) => providers.set(id, config), on: (event, fn) => { handlers[event] = fn; } });
     assert.deepEqual([...providers.keys()], ['claude-sdk', 'claude-sdk-work', 'claude-sdk-home']);
+    for (const [id, provider] of providers) {
+      assert.ok(provider.models.some((model) => model.id === 'claude-opus-5-6'), `${id} must offer Opus 5.6 before session_start`);
+    }
     assert.match(providers.get('claude-sdk-home').models[0].name, /\[Home\]$/);
     assert.match(providers.get('claude-sdk-work').models[0].name, /\[Work\]$/);
     assert.notEqual(providers.get('claude-sdk-home').streamSimple, providers.get('claude-sdk-work').streamSimple);

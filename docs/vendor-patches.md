@@ -2,17 +2,18 @@
 
 Mina pins its dependencies. One package carries local patches until upstream provides equivalent changes.
 
-## pi-claude-subscription 0.2.4-mina.5
+## pi-claude-subscription 0.2.4-mina.6
 
 | Item | Value |
 |---|---|
 | Upstream | `pi-claude-subscription` 0.2.4 (npm; github.com/jkeskikangas/pi-claude-subscription), MIT, Copyright (c) 2026 Jarno Keskikangas |
-| Carried build | `vendor/pi-claude-subscription-0.2.4-mina.5.tgz`, pinned with its integrity hash in `package-lock.json` |
+| Carried build | `vendor/pi-claude-subscription-0.2.4-mina.6.tgz`, pinned with its integrity hash in `package-lock.json` |
 | Rate-limit patch | `vendor/patches/pi-claude-subscription-0.2.4-rate-limit-event.patch` |
 | Account-profile patch | `vendor/patches/pi-claude-subscription-0.2.4-account-profiles.patch` |
 | Refusal patch | `vendor/patches/pi-claude-subscription-0.2.4-refusal-fallback.patch` |
 | History patch | `vendor/patches/pi-claude-subscription-0.2.4-history-fidelity.patch` |
 | Telemetry patch | `vendor/patches/pi-claude-subscription-0.2.4-telemetry-off.patch` |
+| Opus 5.6 catalog patch | `vendor/patches/pi-claude-subscription-0.2.4-opus-56.patch` |
 | Rebuild | `scripts/vendor-pi-claude-subscription.sh`, then `npm install --ignore-scripts` |
 | Upstream status | Local patches, not confirmed upstream |
 
@@ -96,6 +97,12 @@ It sets `ENABLE_CLAUDEAI_MCP_SERVERS=false`, so Claude Code does not get the cla
 It removes inherited exporters (`OTEL_*`, `CLAUDE_CODE_ENABLE_TELEMETRY`, and the beta tracing variables), so a shell setting cannot send session data to a collector.
 
 The model requests and the organization settings and policy limits stay. `test/claude-profiles.test.mjs` checks the environment, and `npm run test:e2e` checks the traffic. See [Privacy and network](usage.md#privacy-and-network).
+
+### Opus 5.6 at startup
+
+The sixth patch adds `claude-opus-5-6` to the bundled catalog using model metadata from Pi 1.12.0.
+The provider registers this entry before Pi selects a startup model or runs `--list-models`.
+The carried build pins Claude Agent SDK 0.3.358 for Opus 5.6 support.
 
 ### Where the package loads
 

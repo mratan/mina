@@ -113,7 +113,7 @@ test('a foreground child streams a live tool row and returns display detail', { 
     const settled = updates.length;
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(updates.length, settled, 'updates stop when the child settles');
-    assert.match(lines(renderAgentResult(out, {}, theme, {})), /^✓ Faux Model · ↻1≤100 · \d+ token · \d+(\.\d+)?(ms|s)\n {2}⎿ {2}Done$/);
+    assert.match(lines(renderAgentResult(out, {}, theme, {})), /^✓ Faux Model · ↻1≤100 · \d+(\.\d+)?k? token · \d+(\.\d+)?(ms|s)\n {2}⎿ {2}Done$/);
     assert.match(lines(renderAgentResult(out, { expanded: true }, theme, {})), /\n {2}Report\.$/);
   } finally { release(); await f.shutdown(); }
 });

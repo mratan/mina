@@ -1167,6 +1167,15 @@ test('the shipped tuning files: Claude compacts at 250K, Sol at 200K and hands o
   assert.ok(c.hardPercent * sol.context_window / 100 < 265000 && 265000 < 272000);
 });
 
+test('Claude Opus 5.6 has the tuning of Opus 5.5: the same window, thresholds, collapse rule and goal prompt', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (f) => JSON.parse(readFileSync(new URL(`../models/${f}.json`, import.meta.url), 'utf8'));
+  const o55 = read('claude-sdk__claude-opus-5-5'), o56 = read('claude-sdk__claude-opus-5-6');
+  assert.equal(o56.model, 'claude-sdk/claude-opus-5-6');
+  for (const k of ['context_window', 'default_mode', 'collapse_tool_outputs', 'goal_prompt']) assert.deepEqual(o56[k], o55[k], k);
+  assert.deepEqual(thresholds(o56), thresholds(o55));
+});
+
 // ---- In-place handoff: subagents run inside this Pi process, and a new session stops them (seen 2026-11-17: a note
 // waited over 30 minutes for one GLM worker, with two finished results unread and the user's messages held).
 function registry(records) {

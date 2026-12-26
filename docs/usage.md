@@ -279,6 +279,31 @@ The `Agent` tool is then the tool of `pi-subagents`: Mina does not sandbox those
 To use Mina's subagents in that case, give `--subagents sandbox` or `--subagents host`. That launch loads no extension from your Pi or project settings, but it keeps Pi's built-in extensions. The startup message names each extension that it leaves out.
 See [delegation](delegation.md#where-children-run).
 
+### Shared endpoint slots
+
+A local model server has a fixed number of sessions (llama.cpp `--parallel`, gufo `--sessions`). If more conversations than
+sessions use it, the server loses its cache and prefills the full context on almost each turn. Each subagent is one
+conversation, and so is each main session. To keep the number of conversations at the number of sessions, name the provider in `~/.config/mina/slots.json`:
+
+```json
+{ "providers": { "boltzmann": { "slots": "auto", "reserve": 0, "idleSeconds": 60 } } }
+```
+
+| Key | Meaning |
+|---|---|
+| `slots` | The number of server sessions, or `"auto"`: Mina reads the length of `GET /slots` (else `total_slots` of `GET /props`) at the base URL of the provider, without `/v1`. |
+| `reserve` | The number of sessions that Mina leaves free for other clients. Default 0. |
+| `idleSeconds` | An idle conversation gives its slot to a waiting one after this time. Default 60. |
+
+- All Mina processes of your user share the slots of an endpoint. Requests that find all slots in use wait in order of arrival.
+  The status line or the subagent's activity tells you: `waiting for a slot of boltzmann: 8 of 8 in use, 2 ahead`. Escape ends the wait.
+- Providers that are not in the file are not limited, so cloud models are not affected.
+- If `"auto"` cannot read the session count, the requests are not limited, and Mina warns you once.
+- If the file is not valid, Mina tells you at the start, and no provider is limited.
+- Set `MINA_SLOTS_FILE` to use another file.
+
+See [delegation](delegation.md#session-ids-and-shared-endpoint-slots).
+
 ## Research
 
 Ask in plain words, for example "Look up the state of the art for X before we start".
@@ -611,6 +636,7 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 | `~/.pi/agent/claude-sdk.json` | Claude account profiles |
 | `~/.config/mina/sandbox.json` | Sandbox settings: data folders, hidden paths, network, and limits |
 | `~/.config/mina/host.json` | Host broker registry: services, GPU resources, and workloads |
+| `~/.config/mina/slots.json` | The local providers with a fixed number of sessions ([shared endpoint slots](#shared-endpoint-slots)) |
 | `$PI_RESEARCH_KEYS_DIR`, `<mina>/keys/`, or `~/.config/mina/keys/` | Research keys ([keys and services](#keys-and-services)) |
 | `~/.config/mina/models/` | Your own tuning files ([models](models.md#tuning-files)) |
 | `~/.claude/`, `~/.claude.json` | The default Claude Code login, for `claude-sdk` models |

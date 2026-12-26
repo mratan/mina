@@ -132,6 +132,14 @@ export function createDelegateUI({ list, steer, stop }) {
       fleet.onAgentFinished(r.id);
     },
     describe(id) { const a = activity.get(id); return a ? describeActivity(a.activeTools, a.responseText) : 'thinking…'; },
+    // A child that waits for a shared endpoint slot shows the wait as its activity until the reply starts.
+    waiting(id, text) {
+      const a = activity.get(id);
+      if (!a) return;
+      if (text) { a.slotWait = clean(text); a.responseText = a.slotWait; }
+      else { if (a.responseText === a.slotWait) a.responseText = ''; a.slotWait = undefined; }
+      if (ui) widget.update();
+    },
     dispose() { widget.dispose(); fleet.dispose(); },
   };
 }

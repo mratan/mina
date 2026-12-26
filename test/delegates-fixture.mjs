@@ -15,13 +15,13 @@ export const fakeTool = (name, run) => ({ name, label: name, description: `fake 
   execute: async (_id, params) => run(params) });
 
 // `sessionManager: false` gives the minimal embedding without a branch (compatibility mode).
-export async function fixture(responses, { tools = [], files = {}, dirs = [], sessionManager = true, settings = {} } = {}) {
+export async function fixture(responses, { tools = [], files = {}, dirs = [], sessionManager = true, settings = {}, slots } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'mina-audit-project-'));
   const agentDir = mkdtempSync(join(tmpdir(), 'mina-audit-controller-'));
   for (const [path, body] of Object.entries(files)) { mkdirSync(dirname(join(cwd, path)), { recursive: true }); writeFileSync(join(cwd, path), body); }
   for (const path of dirs) mkdirSync(join(cwd, path), { recursive: true });
   const env = { PI_CODING_AGENT_DIR: agentDir, MINA_INSTANCE_ID: cwd, MINA_SANDBOX_PROJECT: cwd,
-    MINA_SANDBOX_WRITE: JSON.stringify([cwd]), MINA_SANDBOX_NET: 'offline' };
+    MINA_SANDBOX_WRITE: JSON.stringify([cwd]), MINA_SANDBOX_NET: 'offline', MINA_SLOTS_FILE: join(agentDir, 'slots.json') };
   const faux = fauxProvider(); faux.setResponses(responses);
   const runtime = await ModelRuntime.create({ agentDir, modelsPath: null });
   runtime.registerNativeProvider(faux.provider);
@@ -33,7 +33,7 @@ export async function fixture(responses, { tools = [], files = {}, dirs = [], se
     const registered = {}, handlers = {};
     const pi = { events: new EventEmitter(), registerTool: (t) => { registered[t.name] = t; }, on: (e, h) => { handlers[e] = h; },
       appendEntry: (customType, data) => push({ type: 'custom', customType, data }), getSettings: () => settings };
-    delegates(pi, { env: { ...env, MINA_INSTANCE_ID: instance } });
+    delegates(pi, { env: { ...env, MINA_INSTANCE_ID: instance }, ...(slots ? { slots } : {}) });
     runtimes.push(handlers);
     return registered;
   };

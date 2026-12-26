@@ -49,6 +49,7 @@ Mina then loads only its own explicit layers, and in `--full` mode also your glo
 | Codemode | `extensions/codemode/`, `sandbox/codemode-runner.mjs` | `mina_codemode`: a script over the read-only research tools, in an offline worker. The controller checks, runs, and records each tool call. See [research literature](research-literature.md#scripts-over-the-research-tools-mina_codemode). |
 | Sandbox | `sandbox/`, `extensions/sandbox/`, `lib/instance-runtime.mjs` | The worker for each command and file operation, the protected check runner, and the systemd scope of the instance. See [the sandbox boundary](sandbox.md). |
 | Subagents | `extensions/delegates/` | The `Agent` tool: bounded children with a fixed tool set and recorded receipts. See [delegation](delegation.md). |
+| Endpoint slots | `extensions/slots/`, `lib/endpoint-slots.mjs` | The requests of all Mina processes to a local server with a fixed number of sessions share its slots and wait in order. See [usage](usage.md#shared-endpoint-slots). |
 | Host client | `extensions/host/` | The `mina_host` tool, the capability list in the system prompt, and alarm delivery. |
 | Host broker | `host/` | `mina-hostd`, a user service outside the sandbox. It does only registered operations. See [the host profile](host-profile.md). |
 | Identity and footer | `extensions/identity/`, `extensions/footer/`, `extensions/codex-usage/` | An `<identity>` section in the system prompt, the two-line footer, and the plan limits. |

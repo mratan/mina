@@ -119,6 +119,30 @@ Children use Pi's `httpIdleTimeoutMs` and `websocketConnectTimeoutMs` settings. 
 Mina reads the settings when it starts a child. Project settings apply only if the parent session trusts the project.
 These settings do not change server or proxy deadlines.
 
+## Session ids and shared endpoint slots
+
+Each child sends its own session id (the id of its transcript) with its model requests. Pi passes it to the provider.
+An OpenAI-compatible provider sends it as a header only when the model sets `compat.sendSessionAffinityHeaders` in
+`models.json`. With `"sessionAffinityFormat": "openrouter"`, the header is `x-session-id`. A server can use the id to keep each
+conversation in one session of its cache. A server that does not use it ignores it.
+
+A local server with a fixed number of sessions (llama.cpp `--parallel`, gufo `--sessions`) keeps the cached state of one
+conversation in each session. When more conversations than sessions take turns, a turn can land in a session that holds
+another conversation. The server then prefills the full context again, and each turn can take minutes.
+`~/.config/mina/slots.json` names such providers (see [usage](usage.md#shared-endpoint-slots)). Then each request of a
+child, and of the main session, takes a slot of its endpoint first (`lib/endpoint-slots.mjs`):
+
+- All Mina processes of the user share the slots of one endpoint (files in `~/.pi/agent/mina-slots/`), sandboxed or not.
+  Requests wait in order of arrival. The activity of a waiting child says `waiting for a slot of <provider>: 8 of 8 in use, 2 ahead`.
+  A waiting main session shows the same text in the status line.
+- A conversation keeps its slot between its turns. It gives the slot up only when it is idle for `idleSeconds` and another
+  conversation waits. A finished or stopped child gives its slot up at once. A resumed child takes a slot again.
+- A stop or an abort ends the wait. The time in the queue is not a turn and is not a request timeout. It has no limit.
+- The slot of a process that stopped is free again after 30 s.
+
+The slots do not limit the number of running children (`MINA_MAX_SUBAGENTS`). Children over the slot count start and wait.
+Other clients and other computers are not counted. `reserve` leaves sessions for them.
+
 ## Retries of failed model requests
 
 A child is a bare agent, so Pi's own retry does not apply to it. Mina retries a failed model request of a child when all of these conditions are true:

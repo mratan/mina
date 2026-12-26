@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join, relative, resolve, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createTransport, describeExecution } from './execution.mjs';
+import { sharedSlots, describeWait } from '../../lib/endpoint-slots.mjs';
 import { guardRepetition, REPETITION_ENTRY } from '../../lib/repetition-guard.mjs';
 import { salvageBrief, repetitionError, REPETITION_RESUME_LIMIT } from './salvage.mjs';
 import { createDelegateUI, renderAgentCall, renderAgentResult, renderChildCall, renderChildResult, clean } from './ui.mjs';
@@ -154,7 +155,7 @@ function page(textValue, offset, maxChars) {
   return { slice: textValue.slice(offset, end), next: end < total ? end : null };
 }
 
-export default function minaDelegates(pi, { env = process.env, transport = createTransport(env),
+export default function minaDelegates(pi, { env = process.env, transport = createTransport(env), slots = sharedSlots(env),
   codemode = { available: () => codemodeWorkersAvailable(env), create: createChildCodemodeTool } } = {}) {
   const instance = env.MINA_INSTANCE_ID ?? `direct-${process.pid}`;
   const told = describeExecution(transport);
@@ -444,17 +445,26 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
         turns: 0, toolUses: 0, compactionCount: 0, tools: tools.map((t) => t.name), transcript: store.getSessionFile(), color: d.color,
         lifetimeUsage: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 }, declaredTools: d.tools, requiredTools: required,
         taskId: taskId ?? id, supersedes, salvagedFrom: salvage?.source.id, revision: 0, resultRevision: 0, receipts: emptyReceipts(), anchor: ctx.sessionManager?.getLeafId?.() ?? null,
-        cwd: ctx.cwd, commands: emptyCommands(), retry: settings.getRetrySettings(), execution: { ...transport.receipt } };
+        cwd: ctx.cwd, commands: emptyCommands(), retry: settings.getRetrySettings(), execution: { ...transport.receipt }, slotModels: [] };
       const record = r;
-      const agent = new Agent({ initialState: { model, thinkingLevel: args.thinking ?? ctx.thinkingLevel ?? 'off', tools,
+      // The child's own session id: OpenAI-compatible providers can use it as a cache or affinity key (models.json compat).
+      const agent = new Agent({ sessionId: store.getSessionId(), initialState: { model, thinkingLevel: args.thinking ?? ctx.thinkingLevel ?? 'off', tools,
         systemPrompt: `${d.prompt}\nYou are a bounded child in ${ctx.cwd}. Use only your declared tools. ${told.child} You have no mina_host grants, compaction or handoff. Preserve partial work and report it.\n${JUDGMENT}`,
         messages: args.inherit_context ? (ctx.sessionManager.getBranch() ?? []).filter((e) => e.type === 'message' && e.message?.role !== 'system').map((e) => e.message) : [] },
-        streamFn: (m, c, options) => {
+        streamFn: async (m, c, options) => {
           if (retired || record.turns >= record.maxTurns) {
             record.turnLimit = !retired;
             throw new Error(`Child turn limit reached (${record.maxTurns}); partial results retained.`);
           }
           record.turns++;
+          // A limited endpoint: the request waits for a shared slot. An abort ends the wait, and the request then ends as aborted.
+          if (slots.limited(m)) {
+            try {
+              if (await slots.acquire(m, record.id, { signal: options?.signal,
+                onWait: (s) => ui.waiting(record.id, s ? describeWait(m.provider, s) : null),
+                onWarn: (text) => { try { ctx.ui?.notify?.(`mina: ${text}`, 'warning'); } catch { /* no UI */ } } })) record.slotModels.push(m);
+            } catch (error) { if (error?.name !== 'AbortError') throw error; }
+          }
           const request = { ...options, timeoutMs: options?.timeoutMs ?? timeoutMs,
             websocketConnectTimeoutMs: options?.websocketConnectTimeoutMs ?? websocketConnectTimeoutMs };
           const send = (model, context, opts) => ctx.modelRegistry.streamSimple(model, context, opts);
@@ -479,6 +489,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
           record.revision++;
         }
         if (event.type === 'message_end') store.appendMessage(event.message);
+        if (event.type === 'message_end' && event.message?.role === 'assistant' && record.slotModels.length) slots.done(record.slotModels.shift(), record.id);
         const usage = event.type === 'message_end' && event.message?.role === 'assistant' ? event.message.usage : null;
         if (usage) for (const k of ['input', 'output', 'cacheWrite', 'cacheRead']) record.lifetimeUsage[k] += usage[k] ?? 0;
         if (usage?.cost?.total) record.lifetimeUsage.cost += usage.cost.total;
@@ -527,6 +538,9 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
     };
     const prompt = salvage && !args.resume ? salvageBrief(salvage.messages, salvage.source, args.prompt) : args.prompt;
     r.run = drive(record, () => record.agent.prompt(prompt)).then(() => finish(), (error) => finish(error?.message || String(error))).finally(() => {
+      // A finished child needs no session on its endpoint. A resumed one takes a slot again at its next request.
+      record.slotModels = [];
+      slots.release(record.id);
       record.completedAt = Date.now();
       record.revision++;
       record.resultRevision = record.revision;
@@ -659,6 +673,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
 
   pi.registerTool({ name: 'Agent', label: 'Agent',
     description: `Run delegate, independent, researcher, or a project/user role. ${told.tool} At most ${maxChildren} concurrent children. `
+      + (slots.providers.length ? `Requests to ${slots.providers.join(', ')} share a fixed number of server sessions with the other sessions on this computer: a child can wait for a free slot before each reply, and its activity says so. ` : '')
       + 'For literature or web research use subagent_type "researcher" or pass required_tools (for example ["literature_search","paper_get"]): a launch whose child would lack a required tool fails before any model request. '
       + 'The receipt lists the actual tools, tool receipts (counts by outcome) and a lifecycle status; completed means the child stopped, not that its task or evidence is complete. '
       + 'execution says where the child\'s tools ran (mode sandbox or host) and what confined them (confinement: bubblewrap, seatbelt or none). '

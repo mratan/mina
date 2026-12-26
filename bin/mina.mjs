@@ -57,6 +57,8 @@ export function layers(mode, skip = new Set(), { sandboxed = false, delegates = 
   const base = [join(REPO, 'extensions/identity'), ...(sandboxed ? [join(REPO, 'extensions/sandbox')] : []), join(REPO, 'extensions/host'),
     ...(skip.has('codex-usage') ? [] : [join(REPO, 'extensions/codex-usage')]),
     join(REPO, 'extensions/footer'), join(REPO, 'extensions/repetition-guard'),
+    // Shared slots of endpoints with a fixed number of sessions (~/.config/mina/slots.json); no file, no effect.
+    join(REPO, 'extensions/slots'),
     // Claude through the Claude Agent SDK on the local Claude Code login (provider claude-sdk); pinned in package.json.
     ...(skip.has('claude-sdk') ? [] : [join(REPO, 'node_modules/pi-claude-subscription')])];
   const goal = skip.has('goal') ? [] : [join(REPO, 'extensions/goal')];

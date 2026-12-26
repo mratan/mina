@@ -61,7 +61,7 @@ Each worker has only these items:
 - A minimal device tree, without host GPU devices and without the user service bus.
 - A fixed list of environment variables, without credentials or execution hooks.
 
-A worker for a `mina_codemode` script has less: no project, no declared data folders, no home, no output folder, and no network. It sees read-only system software, Node, and the script runner with its `pi-codemode` package. The script asks the controller for each research tool call through the worker's standard input and output ([scripts over the research tools](research-literature.md#scripts-over-the-research-tools-mina_codemode)).
+On Linux, a worker for a `mina_codemode` script has less: no project, no declared data folders, no home, no output folder, and no network. It sees read-only system software, Node, and the script runner with its `pi-codemode` package. The script asks the controller for each research tool call through the worker's standard input and output ([scripts over the research tools](research-literature.md#scripts-over-the-research-tools-mina_codemode)).
 
 At startup, the launcher refuses unsafe writable folders, writable files with more than one hard link, sockets, and special files.
 A hard-linked file is refused only when one of its links is not a writable path of the workers: outside the writable folders, hidden, or read-only. A file with all of its links at writable paths is accepted (cargo links `build-script-build` and `build_script_build-HASH` in one folder), because a worker can make such links itself. Each folder entry counts once, so nested roots or a folder mounted twice cannot complete the count.
@@ -178,6 +178,7 @@ sudo bash contrib/apparmor/install-mina-bwrap.sh install   # also: status, remov
 - `status` shows the installed files, if the profile is loaded, if nesting works, and the AppArmor label of an inner worker.
 - After a bubblewrap package update, run `install` again. Mina warns at each launch while the two versions differ.
 - The script installs one copy, for the user who runs `sudo`. If you run it for a second user, the copy goes to the group of that user, and the first user loses access.
+- The host broker accepts a session whose outer layer is this copy. It checks the running file (root-owned, the same file), not the name. The broker still refuses a worker command.
 - `remove` deletes the copy and the profile. A sandboxed Mina then refuses to start on that machine; `mina --nosandbox` still starts.
 
 ## Limits and local stop
@@ -188,9 +189,11 @@ These are the default limits:
 | Limit | Default |
 |---|---|
 | Total time | No limit |
-| CPU | 8 cores |
+| CPU | The number of cores, maximum 8 |
 | Processes | 1024 |
 | Memory | Half of the host memory, maximum 32 GiB |
+
+At the memory limit, the kernel stops the largest process in the instance. The rest of the instance, the agent too, continues.
 
 You can set positive integer limits in `~/.config/mina/sandbox.json`. Set `maxWallS` only if you want a deadline:
 
@@ -207,6 +210,10 @@ You can set positive integer limits in `~/.config/mina/sandbox.json`. Set `maxWa
   }
 }
 ```
+
+A command of the agent without a `timeout` stops after 120 seconds.
+To change this limit, set `"commandTimeoutS"` at the top level of `sandbox.json` (not in `limits`), or set `MINA_COMMAND_TIMEOUT_S`. The variable has priority.
+An invalid value in the file stops the launch. An invalid variable refuses each command without a timeout.
 
 ### Stop an instance
 

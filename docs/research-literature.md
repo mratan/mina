@@ -71,7 +71,7 @@ Limits:
 
 - Deadline: 300 seconds by default, at most 1,800 seconds. The first line `// @options: {"timeout_ms": 600000}` changes it.
 - Output: 10,000 tokens by default (`max_output_tokens`). A longer output shows its start and end, and Mina retains the full output in a file.
-- At most 200 tool calls in each script, and 4 at the same time.
+- At most 200 tool calls in each script (50 in a subagent), and 4 at the same time.
 - At most 8 tool calls at the same time for all the scripts of one Mina process, the scripts of its subagents included.
 - 256 MiB of memory for the virtual machine.
 
@@ -100,7 +100,8 @@ The install uses exactly these versions. It never uses `@latest`.
 The installer also installs PyMuPDF, pymupdf4llm, and pymupdf-layout, which convert PDF papers to text.
 These packages are licensed under the GNU AGPL-3.0. They are not part of the Mina repository. Read [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) before you redistribute an installation or offer it as a network service.
 
-The sandbox of a server shows it only `/usr` and `services/literature-mcp`. The servers start with `.venv/bin/node`, which the installer links to `/usr/bin/node`. The virtual environment uses `/usr/bin/python3`.
+The sandbox of a server shows it only `/usr` and `services/literature-mcp`. The servers start with `.venv/bin/node`. The installer links it to the private Node.js in `.venv/runtime` if it exists, else to `/usr/bin/node`.
+The virtual environment uses the private Python in `.venv/runtime` if it exists, else `/usr/bin/python3`. On macOS, the installer always installs a private Python. Without a private Node.js, it links the Node.js on your `PATH`.
 The npm servers need Node.js 24 or newer, and the Python server needs Python 3.10 or newer.
 If your system versions are older, or another service needs the system Node.js, run `npm run literature:runtime` first.
 It downloads Node.js, checked against the `SHASUMS256.txt` of the release, and a uv Python into `.venv/runtime`. The system Node.js and Python do not change.
@@ -116,6 +117,9 @@ It downloads Node.js, checked against the `SHASUMS256.txt` of the release, and a
 - **Credentials:** the server gets only the variables that its entry names (`--secret NAME[=FALLBACK,...]`).
   They come from the key folder, or from the environment if a variable of that name is exported. They go through the process environment, never as arguments.
   A missing optional key is reported on standard error, and the server runs without it.
+
+On macOS, the sandbox supervisor of Mina runs each server with the same roots ([macOS](macos.md)). With `--nosandbox`, Mina starts a private supervisor.
+If the supervisor is not available, the server refuses to start.
 
 ## Credentials
 
@@ -210,7 +214,7 @@ The completeness is `likely` (sections like methods and results, and substantial
 |---|---|
 | `npm test` | All Node tests, also the literature tests in `literature/test/`: identifiers, TEI sections, completeness, keys, the sandbox, and the broker. No network. |
 | `node --test literature/test/` | Only the literature tests. |
-| `npm run literature:smoke` | Live checks A to H against the real services. It writes its report to the `.mina/` folder of the Mina checkout. |
+| `npm run literature:smoke` | Live checks A to H against the real services. It writes its report to `.mina/literature/` in the Mina checkout (git ignores it), or to `--out DIR`. |
 | `npm run literature:smoke -- C` | One live check. |
 
 | Check | What it shows |

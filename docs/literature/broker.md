@@ -27,6 +27,7 @@ literature/broker/
   expand.mjs     citation expansion primitives
   query.mjs      field classification and per-backend query forms
   family.mjs     work families and lineage confidence
+  ids.mjs        identifier parsing and authority routing
   rank.mjs       rank fusion, role labels, coverage-aware selection
   validate.mjs   the broker's own completeness validator
   text.mjs       representations → documents with section offsets; arXiv HTML → text; LaTeXML bibliographies
@@ -37,7 +38,7 @@ literature/broker/
 literature/lib/  identifier normalization and representation analysis
 ```
 
-The five literature servers are also available through `literature_db`, for an operation that the broker does not offer.
+`literature_db` also reaches the four local servers (PubMed, bioRxiv, arXiv, Semantic Scholar) and the OpenAlex REST API, for an operation that the broker does not offer.
 
 ## Search modes
 
@@ -46,7 +47,7 @@ The five literature servers are also available through `literature_db`, for an o
 | `standard` | focused discovery; one ranked list | the field core |
 | `landscape` | methods landscape and state of the art: two-hop citation expansion, named-method searches, grouped output | core (+ OpenAlex keyword for ML/CS) |
 | `recent` | a date window (default: the last 12 months) | + Europe PMC (biomedical, general), arXiv newest-first (ML/CS, computational biology), bioRxiv/medRxiv only for a window of 3 months or less |
-| `comprehensive` | every backend, several formulations, one hop of citation expansion | + Europe PMC, arXiv, SearXNG, Semantic Scholar when enabled and healthy |
+| `comprehensive` | more backends, several formulations, one hop of citation expansion | + Europe PMC, arXiv (not for biomedical), SearXNG, Semantic Scholar when enabled and healthy |
 | `novelty` | comprehensive + preprint servers + named-method searches + an absence statement | + arXiv, bioRxiv/medRxiv |
 
 **Field core** (`field="auto"` infers it from the query's vocabulary):
@@ -162,7 +163,7 @@ persistent identifier (web results) join a family by exact title.
 | Depth | Returns |
 | --- | --- |
 | `metadata` | the family, identifiers, versions, status, abstract, and the full-text representations known from metadata. Downloads nothing. |
-| `evidence` (default) | BM25 passages for `query`, ≤ 6,000 characters, k ≤ 8 (in the evaluation, 94 % correct answers against 96 % for the full text, at a twelfth of the tokens). Each passage: `section`, `subsection`, `section_path`, `offset_start`/`offset_end` into the representation text, `representation`, `version`, `source_tier`, `completeness`. `exclude` gives the next passages. |
+| `evidence` (default) | BM25 passages for `query`: up to 8 passages and 6,000 characters by default. `max_chars` allows at most 100k. In the evaluation, these passages gave 94 % correct answers against 96 % for the full text, at a twelfth of the tokens. Each passage: `section`, `subsection`, `section_path`, `offset_start`/`offset_end` into the representation text, `representation`, `version`, `source_tier`, `completeness`. `exclude` gives the next passages. |
 | `sections` | the sections you name (titles or ids from `section_outline`). Never chosen for you: keyword-chosen sections answered only half the questions. |
 | `full` | the whole representation, paged (`offset`, `max_chars` ≤ 100k), with the section outline. |
 
@@ -212,8 +213,10 @@ Under `~/.cache/mina/literature` (`LIT_BROKER_CACHE_DIR` overrides), one JSON fi
 | `fulltext` | family, version, representation (+ provenance, retrieval time) | permanent |
 | `fulltext_unavailable` | family, version | 7 days (open-access copies appear later) |
 | `index` | family, representation, version | permanent |
-| `budget` | UTC day | OpenAlex spend and exhaustion |
 | `continuation` | search | 1 day |
+
+The OpenAlex spend is not a cache entry. Each paid call and each "budget exhausted" answer adds one line to
+`budget-ledger/<UTC day>.jsonl` in the same folder. The broker still reads an old `budget` entry as a legacy value.
 
 Failures are never cached. Paper text in the cache is not redistributable; the cache is outside the repository.
 
@@ -221,8 +224,8 @@ Failures are never cached. Paper text in the cache is not redistributable; the c
 
 - **Timeouts:** every backend call has a hard timeout outside the provider (Semantic Scholar 25 s; most 30 s; full text
   60–120 s). Calls run with `Promise.allSettled`; one failure never aborts a search.
-- **Health:** tracked per lane. A rate limit benches that lane (Semantic Scholar 10 minutes, others 1 minute); two hard
-  timeouts in a row bench it. The bioRxiv article pages and the bioRxiv API are separate lanes.
+- **Health:** tracked per lane. A rate limit benches that lane (Semantic Scholar 10 minutes, others 1 minute). A hard
+  timeout benches Semantic Scholar at once, and other lanes after two in a row. The bioRxiv article pages and the bioRxiv API are separate lanes.
 - **Retries:** one, and only for transient faults (5xx, upstream timeouts). Nothing retries in a loop.
 - **OpenAlex budget:** USD 1/day by default (`LIT_BROKER_OPENALEX_BUDGET_USD`). The broker tracks spend, keeps a reserve,
   remembers a "budget exhausted" answer until midnight UTC, and continues with the other backends with a coverage note.
@@ -243,7 +246,8 @@ Failures are never cached. Paper text in the cache is not redistributable; the c
 - Cost is the sum over the attempts that ran. A cache hit reports `cost_usd: 0`, and `original_cost_usd` keeps the stored cost. A request that the provider already received can still be billed, so its estimate is recorded.
 - `paper_get` never caches an acquisition that was cancelled or went past its deadline. It does not cache a `partial` result if a tier failed with a temporary outcome. It returns it with `temporary: true`, so a later call tries the failed tiers again.
 - The bioRxiv article-page wait (20 to 65 s after a rate limit) ends early when the call is cancelled, and it is skipped when the deadline comes first. Only a completed wait clears the bench of the `biorxiv_page` lane.
-- Budget reservations apply only in one process. Nothing enforces the OpenAlex budget across processes or machines.
+- Settled OpenAlex spend goes to `<cache>/budget-ledger/<UTC day>.jsonl`. All processes that use the same cache folder share it.
+  Reservations for calls in flight apply only in one process. Thus processes that run at the same time can go over the budget by their calls in flight. Nothing enforces the budget across machines.
 
 ## Semantic Scholar
 

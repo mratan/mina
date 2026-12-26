@@ -15,7 +15,7 @@ export const LITERATURE_SEARCH_PARAMETERS = {
     field: { type: 'string', enum: ['auto', 'biomedical', 'computational_biology', 'ml_cs', 'general'], default: 'auto', description: 'Routing domain; auto infers it from the query.' },
     date_from: { type: 'string', description: 'ISO date (YYYY-MM-DD) lower bound.' },
     date_to: { type: 'string', description: 'ISO date upper bound.' },
-    max_results: { type: 'integer', minimum: 1, maximum: 50, description: 'Work families to return (defaults: standard 15, landscape 24, comprehensive/novelty 30).' },
+    max_results: { type: 'integer', minimum: 1, maximum: 50, description: 'Work families to return (defaults: standard 15, landscape 30, comprehensive/novelty 30).' },
     include_preprints: { type: 'boolean', default: true, description: 'false drops families that exist only as preprints.' },
     keywords: { type: 'string', description: 'Optional: your own compact keyword form for lexical engines (otherwise derived).' },
     synonyms: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: 'Optional synonym groups for terminology mismatch, e.g. [["persister","dormant cells"],["tolerance"]].' },

@@ -4,6 +4,8 @@
 // - serviceProfile: a literature MCP server or the PDF converter (scripts/mcp-sandbox.mjs, literature/supplements/pdf-sandbox.mjs).
 // Paths go in as -D parameters, never into the text of the profile. In Seatbelt the last matching rule wins, so the
 // denies come last. The rule set comes from scripts/macos-probe.py, which tested it on macOS 27.2.
+// The sysctl, device, platform and deny rules are adapted, with changes, from OpenAI Codex (codex-rs/sandboxing) and
+// eugene1g/agent-safehouse (profiles/10-system-runtime.sb), both Apache-2.0. See THIRD_PARTY_NOTICES.md.
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 

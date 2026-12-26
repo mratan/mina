@@ -21,17 +21,18 @@ Mina is Pi with layers on top. Each change must keep this rule:
 |---|---|
 | `bin/mina.mjs` | The launcher. It selects the mode and the tuning file, opens the instance scope and the sandbox, and starts the pinned Pi with the layers (`-e` and `--skill`). |
 | `models/` | Tuning files, one for each model (`<provider>__<model id>.json`). |
-| `extensions/goal/` | `/goal`: the unmodified `pi-goal` with Mina's checks. `index.js` loads pi-goal, `mina-goal.mjs` holds the logic, `checks.mjs` holds the pure rules, `ask.mjs` gives `mina_ask_user`, `stall.mjs` is the no-effect guard. |
+| `extensions/goal/` | `/goal`: the unmodified `pi-goal` with Mina's checks. `index.js` loads pi-goal, `mina-goal.mjs` holds the logic, `checks.mjs` holds the pure rules, `ask.mjs` gives `mina_ask_user`, `stall.mjs` is the no-effect guard, and `usage-resume.mjs` resumes a goal after a usage limit. |
 | `extensions/handoff/` | Handoff: `index.js` (the input boundary, `mina_handoff_note`, `/mina-handoff`, `mina_recall`), `policy.mjs` (thresholds, packet, compaction settings), `recall.mjs` (search over the session chain), `reasoning.mjs`, `subagents.mjs`, `metrics.mjs`. |
 | `extensions/compact/` | The adapter around the unmodified `pi-hot-compact`. |
 | `extensions/literature/` | The literature tools and `supplement_get`. |
 | `extensions/sandbox/` | The sandboxed `read`, `write`, `edit`, and `bash` tools, their renderers, and `mina_sandbox_request`. |
 | `extensions/codemode/` | `mina_codemode`: the allowlist of research tools, the checks of the worker messages, the dispatch and the call records. The script runs in `sandbox/codemode-runner.mjs`, in an offline worker. |
-| `extensions/delegates/` | The `Agent` tool, child records and receipts, and the subagent display. `execution.mjs` selects where child tools run (sandbox workers or host). |
+| `extensions/delegates/` | The `Agent` tool, child records and receipts, and the subagent display. `execution.mjs` selects where child tools run (sandbox workers or host). `budget.mjs` adds the turn status line and the nudges. `salvage.mjs` writes the brief of `salvage_from`. |
 | `extensions/host/` | The `mina_host` client of the host broker. |
 | `extensions/repetition-guard/`, `lib/repetition-guard.mjs` | Detect repeated words or phrases in a model stream and retry the reply once. |
+| `extensions/slots/`, `lib/endpoint-slots.mjs` | Shared slots of local endpoints (`~/.config/mina/slots.json`). The main session and the subagents take a slot before each request. |
 | `extensions/identity/`, `extensions/footer/`, `extensions/codex-usage/` | The identity prompt section, the footer, and the plan limits. |
-| `sandbox/` | The sandbox rules (`sandbox.mjs`), the worker and its client, project file access for trusted code, and the protected check runner. |
+| `sandbox/` | The sandbox rules (`sandbox.mjs`), the worker and its client, project file access for trusted code, the protected check runner, the git storage check (`git-objects.mjs`), and `macos/` (the Seatbelt profiles, the supervisor, and the helpers that `npm run macos:helpers` builds). |
 | `contrib/apparmor/` | The AppArmor profile and install script for the outer layer of the sandbox on Ubuntu (`mina-bwrap`). |
 | `lib/` | Shared modules: the instance scope, model tuning, the egress proxy and network bridge, dialogs, question receipts, retained tool results, skill resolution, and the literature tool wrappers. |
 | `adapters/pi-research-search/` | `research_search` and `web_fetch`, a small fork of `@bytetrue/pi-web-search` ([attribution](adapters/pi-research-search/ATTRIBUTION.md)). `pristine/` holds the unmodified upstream files. |
@@ -39,7 +40,7 @@ Mina is Pi with layers on top. Each change must keep this rule:
 | `literature/` | The literature broker (`broker/`), supplement parsing (`supplements/`), the OpenAlex content helper, the smoke suite, and their tests. |
 | `services/literature-mcp/` | The lockfiles of the literature MCP servers. |
 | `.pi/mcp.json` | How the literature MCP servers start, each in its own sandbox. |
-| `host/` | The host broker (`hostd.py`), the workload lock holder (`lockrun.py`), the push gate, the budget and confirmation modules, and the broker tests. |
+| `host/` | The host broker (`hostd.py`), the workload lock holder (`lockrun.py`), the push gate, the policy (`policy.py`), the budget and confirmation modules, the macOS side (`darwin.py`), and the broker tests. |
 | `skills/mina-research/` | The research protocol and the format of the context brief. |
 | `scripts/` | Install scripts for the literature servers, the MCP sandbox and client, the measurement summary, the threshold simulation, the vendor build, and `goal-rpc.py` (one goal in Pi's RPC mode). |
 | `vendor/` | The carried build of `pi-claude-subscription` and its patches. |
@@ -109,7 +110,7 @@ If a change alters behavior, update the guide that describes it in the same chan
 
 ## Before you open a pull request
 
-1. Run `npm test`. If you changed `host/`, also run the two Python test files.
+1. Run `npm test`. If you changed `host/`, also run the three Python test files.
 2. If you changed the launcher, the sandbox, or the network settings, run `npm run test:e2e` if you can.
 3. Add a test that fails without your change.
 4. Update the documentation.

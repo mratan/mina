@@ -71,6 +71,8 @@ The PDF parser runs inside bubblewrap, with no network and only read-only truste
 The sandbox cannot read your home folder, credentials, or repository contents outside those runtime mounts.
 Resource limits, a deadline, and an output cap constrain the parser. Cancellation kills its process group.
 If a safe runtime or isolation is unavailable, extraction fails closed. There is no unsandboxed fallback.
+On macOS, the sandbox supervisor of Mina runs the parser with the same roots, no network, and a memory limit ([macOS](../macos.md)).
+With `--nosandbox`, Mina starts a private supervisor. If the supervisor is not available, PDF extraction returns `pdf_extractor_unavailable`.
 The isolation tests (`literature/test/pdf-isolation.test.mjs`) need bubblewrap with user namespaces and the installed literature Python (`SUPPLEMENT_TEST_PYTHON` selects another). Without them, these tests skip.
 
 ## Provenance and limits

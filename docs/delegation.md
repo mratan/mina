@@ -45,6 +45,10 @@ child also state the mode.
 
 In all modes, a child has no `mina_host` grants, no compaction, no handoff, and no discovery of extensions or skills.
 
+In sandbox workers, a `bash` call of a child without its own `timeout` stops after 120 s. To change this default, set
+`MINA_COMMAND_TIMEOUT_S` or `commandTimeoutS` in `sandbox.json` ([usage](usage.md#limits-and-instances)). The `timeout` of a
+call wins. A host child has Pi's bash tool, which has no default limit.
+
 ### No fallback
 
 Mina never selects host mode because the sandbox failed:
@@ -58,7 +62,7 @@ Mina never selects host mode because the sandbox failed:
 
 ### Other delegation extensions
 
-`pi-subagents` registers the same tool names (`Agent`, `get_subagent_result`, `steer_subagent`). Pi 1.3 keeps both extensions
+`pi-subagents` registers the same tool names (`Agent`, `get_subagent_result`, `steer_subagent`). Pi keeps both extensions
 loaded and gives each tool name to the first extension that registers it. To prevent split tools, Mina handles the two cases:
 
 - A sandboxed Mina, `--fast` and `--lean` do not load other extensions. Mina's subagents are on.
@@ -66,7 +70,7 @@ loaded and gives each tool name to the first extension that registers it. To pre
   `.pi/settings.json` load `pi-subagents`, or `~/.pi/agent/extensions/pi-subagents` exists, Mina's subagents are off. The
   startup message says so.
 - With an explicit `--subagents sandbox` or `host` in that case, Mina's subagents are on and `pi-subagents` does not load.
-  Pi 1.3 cannot leave out one package for one launch, so this launch loads no extension from your Pi or project settings,
+  Pi cannot leave out one package for one launch, so this launch loads no extension from your Pi or project settings,
   as a sandboxed Mina does (`--no-extensions`). Mina loads its own copies of the packages that it has, and it loads Pi's
   built-in extensions (`codemode`, `mcp`, `tool-search`, `llama.cpp`) that your settings do not turn off. The startup
   message and `--mina-dry-run` name each extension that is not loaded. Skills and prompt templates of the settings still load.
@@ -121,8 +125,10 @@ tool calls, Mina appends a status line to the last tool result that ran:
 ```
 [turn 23/60]                                                        status_line: turns (default)
 [turn 23/60 · last commit: turn 14 · writes since last commit: 3]   status_line: full, git work tree, child has bash
-[turn 23/60 · writes: 3]                                            status_line: full, no git or no bash
+[turn 23/60 · writes: 3]                                            status_line: full, no git or no bash, child has write or edit
 ```
+
+A read-only child with `status_line: full` gets only `[turn 23/60]`.
 
 `turn` is the number of model requests so far. A transport failure that is retried does not use a turn. Writes are
 successful `write` and `edit` calls. A commit is a `bash` run that exited 0 and ran `git [options] commit` without `--dry-run`,
@@ -131,7 +137,8 @@ where exit 0 shows that the commit succeeded (alone, or in an `&&` chain to the 
 or aliases. A call that fails validation or names an unknown tool does not run, so it never carries the line. A turn whose
 calls all fail in this way has no line.
 
-At launch, the child's system prompt gets one note, and Mina never changes the note after that:
+At launch, the child's system prompt gets one note, and Mina never changes the note after that. With `status_line: off`, the
+child gets no note:
 
 - "The last tool result of each turn ends with a status line showing your turn number and limit."
 - Then one of these, by the child's tools: "Work not committed or saved is lost at the limit. Committing what works, with
@@ -204,6 +211,10 @@ child, and of the main session, takes a slot of its endpoint first (`lib/endpoin
 The slots do not limit the number of running children (`MINA_MAX_SUBAGENTS`). Children over the slot count start and wait.
 Other clients and other computers are not counted. `reserve` leaves sessions for them.
 
+A tuning file can give the server's shared memory pool (`pool`, see [models](models.md#a-local-model-on-a-shared-server)).
+Then Mina refuses an `Agent` call when the child does not fit in the pool beside the session and the running children.
+The refused call starts no child.
+
 ## Retries of failed model requests
 
 A child is a bare agent, so Pi's own retry does not apply to it. Mina retries a failed model request of a child when all of these conditions are true:
@@ -226,6 +237,8 @@ Mina does not retry an output-limit cutoff, a refused or aborted request, or a f
 
 Mina stops a reply that repeats a word or a short phrase many times, and it retries the reply once
 ([usage](usage.md#when-a-reply-repeats-itself)). If the retry also repeats, the child fails with `termination: "repetition"`.
+If the provider does not confirm that it cancelled the reply, Mina stops the reply at once, without a retry. The child
+then also fails with `termination: "repetition"`.
 
 The child does not wait for anything. Its run ends. Its receipts, its completed tool results, and its transcript stay. The
 stopped reply and its tool calls do not enter its context. The parent sees the failure in the `Agent` result, or in the
@@ -261,8 +274,8 @@ the transcript of the earlier child:
 
 - how the earlier child ended, for example the repeated phrase;
 - its original task;
-- each tool call that completed: the tool, the arguments, `ok` or `error`, and the first 200 characters of the result
-  (the last 80 calls);
+- each tool call that completed: the tool, the arguments (at most 300 characters), `ok` or `error`, and the first 200
+  characters of the result, without Mina's status line (the last 80 calls);
 - its last report;
 - the prompt of the call, as the direction for this attempt.
 
@@ -271,8 +284,8 @@ Stopped replies and their tool calls are not in the brief. The new child gets a 
 different `task_id`. A child that still runs cannot be the source.
 
 Each retry and each stop for repetition is also an entry of the child's transcript (`mina-repetition`): the action, the
-block, the repeated unit, the model, the thinking level, the context size and the turn. These entries are data for later
-changes of the guard. They do not go to the model.
+reason of a stop (`after_retry` or `unconfirmed`), the block, the repeated unit, the model, the thinking level, the context
+size and the turn. These entries are data for later changes of the guard. They do not go to the model.
 
 ## Instructions to every child
 
@@ -326,9 +339,10 @@ Each child record with at least one `bash` run carries `commands`:
 | `running` | The run started and has not ended. |
 | `exited` | The shell reported `exit_code`. |
 | `interrupted` | The child's run was aborted during the command. |
-| `timed_out` | The bash tool stopped the command at its timeout. |
+| `timed_out` | The command reached its timeout. |
 | `killed` | The command ended without an exit code, for example by a signal. |
 | `error` | The tool failed without an exit status, for example a sandbox refusal. |
+| `no_exit_status` | The tool succeeded but reported no exit code. |
 
 An exit code of 0 is not a verified test pass. It only shows that the shell exited with 0. The assertions are in the output.
 `get_subagent_result({ agent_id, run_id })` returns the command, its status and its output text, paged with `offset` and

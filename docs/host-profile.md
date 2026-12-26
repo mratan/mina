@@ -5,6 +5,7 @@ The sandbox stops the agent from doing harm on the host. It also stops some legi
 - The agent cannot see the lock files that host runners use, because its `/tmp` is private.
 - The agent cannot reach your systemd user manager, because its runtime folder is private.
 - The agent has no monitor that continues after its session ends.
+- A sandboxed command without a timeout stops after 120 seconds by default (`commandTimeoutS`). A longer job needs a workload of the broker.
 
 Without help, the agent must give this work to you. Or it makes a private lock that no host runner can see, which gives no protection.
 The host profile adds one narrow, audited route out of the sandbox. The sandbox stays on and does not change for the agent's own commands.
@@ -82,10 +83,12 @@ On the first interactive start in a project that has no host policy, `mina` asks
 
 ```text
 mina: this project has no host access yet: /home/you/work/myproject
+  What may the agent do on this machine outside its sandbox? (GPU jobs, jobs that outlive the session, service restarts)
     [l] look only: it sees the GPUs and services, and changes nothing
     [a] ask me: it runs jobs and restarts services after you approve each one
     [t] trusted: the same, without asking
     [n] no host access (Mina does not ask again)
+  Change it later in the project folder with: mina host access LEVEL
   Choice [l/a/t/n, Enter: not now]:
 ```
 
@@ -99,7 +102,8 @@ mina: this project has no host access yet: /home/you/work/myproject
 Mina saves your answer in `host.json` as `"projects": {"<path>": {"preset": "<level>"}}`. Enter saves nothing: Mina asks again at the next start.
 These rules apply:
 
-- Mina asks only when standard input and standard output are a terminal. It does not ask in print, JSON, or RPC mode (`-p`, `--mode`), or when `MINA_HOST=0` or `MINA_HOST_ASK=0` is set.
+- Mina asks only when standard input and standard output are a terminal. It does not ask in print, JSON, or RPC mode (`-p`, `--print`, `--mode`), or for a run that only shows something (`--help`, `--version`, `--list-models`, `--export`).
+  It also does not ask when `MINA_HOST=0` or `MINA_HOST_ASK=0` is set.
   Without the question, the project gets the limited session (see [projects that are not registered](#projects-that-are-not-registered)).
 - Mina does not ask for a project that has its own entry, or that gets the defaults.
 - The answer is for the real path of the project. A clone in another folder, or a moved project, is a new project: Mina asks again.
@@ -829,7 +833,8 @@ There are two kinds of hold:
 
 ## Containment
 
-Each workload is a transient user service: `systemd-run --user` in `mina.slice`, with `Type=exec`, `RuntimeMaxSec=max_s`, `KillMode=control-group`, and `TimeoutStopSec=5`.
+Each workload is a transient user service: `systemd-run --user` in `mina.slice`, with `Type=exec`, `RuntimeMaxSec` of `max_s + queue_s`, `KillMode=control-group`, `TimeoutStopSec=5`, and `SendSIGKILL=yes`.
+With `delegate`, it also has `Delegate=yes`.
 
 - The broker writes the record before the launch. After a restart, it finds an interrupted launch.
 - After the unit ends, the broker makes sure that the cgroup is gone and that each process it saw has exited. It identifies a process by PID and start time, so a reused PID does not confuse it.
@@ -896,15 +901,20 @@ A workload with `requires_fresh` is BLOCKED while the service is not FRESH. Thus
 - `log_match`: an alarm on new lines that match the pattern, at most once for each `min_interval_s` (300 s by default).
   The broker counts the matching lines between alarms and reports them with the next alarm.
 - `sensor_max`: an alarm when the value is more than the maximum. A sensor that cannot be read two times in a row also gives an alarm.
-- `workload`: an alarm when the workload ends. Each `workload_run` adds one automatically.
-  For a run of less than 2 minutes, the broker holds this alarm for a short time. It drops the alarm if the agent already read the result of the workload.
+- `workload`: an alarm when the workload ends. If the `monitor` class of the project is `allow`, each `workload_run` adds one automatically.
+  Its TTL is `max_s + 900` seconds, at most `max_monitor_ttl_s`. Trusted projects have `monitor: allow`. Projects at the `ask` level do not.
+  With `ask` or `deny`, the broker adds no end alarm. The agent reads the result with `workload_status`.
+  For a run of less than 120 seconds (`MINA_HOST_AUTO_QUIET_S`), the broker holds this alarm for 45 seconds (`MINA_HOST_AUTO_HOLD_S`).
+  It drops the alarm if the agent already read the result of the workload.
 
 Paths must be in the project or in the registered `monitor_paths`.
-The broker examines each monitor every 2 seconds and keeps the state in `monitors.json`.
+The broker examines each monitor every 2 seconds (`MINA_HOST_TICK_S`) and keeps the state in `monitors.json`.
 It records each alarm in `alarms.json`, in the audit log, and in its journal. A monitor that gets to its TTL is removed, and the removal is audited.
 
 The client polls for alarms every 10 seconds and at session start.
-It puts each alarm into the conversation and starts a turn if the agent is idle. Only then does it acknowledge the alarm.
+It puts each alarm into the conversation: into the current turn if the agent works, or into a new turn if the agent is idle.
+While a goal waits for a usage limit to reset, the client only records the alarm. It does not start a turn.
+After the alarm is in the conversation, the client acknowledges it.
 
 - An alarm belongs to the session that created its monitor. While that session's launcher lives, only that session gets the alarm.
 - After the launcher exits, any session of the project can take the alarm, for example a session after a handoff or a restart.
@@ -926,6 +936,8 @@ The broker accepts a grant only from the Pi process of the session that opened i
 
 - Only a process outside every sandbox can open a session. It must share the mount namespace of the broker. The Mina launcher is such a process. Sandboxed processes are not.
 - A request with a grant is accepted only from the launcher's child, or its grandchild through `bwrap`. In practice, that is the Pi process. The session binds to this one process identity.
+- On Ubuntu, the outer layer runs as `/usr/local/bin/mina-bwrap` when that helper is installed (see [Ubuntu AppArmor](sandbox.md#ubuntu-apparmor)). The broker accepts this parent only if its program is that root-owned file (the same file, not only the same name).
+  The broker also requires that no group or other user can write the file. A worker under the helper is refused.
 - A command of the agent is refused, because it is deeper in the process tree. The socket folder and the grant file are also hidden from the agent's commands and from the read tool.
 - Subagents run inside the Pi process, but only the top-level instance of the host extension holds the session. Subagents have no host operations.
 - A handoff shuts down the old instance before the new one loads, so the successor keeps the session.
@@ -947,7 +959,7 @@ The code is in `host/darwin.py`. The differences are at the end of this section.
 - The output of the broker goes to `~/.local/state/mina/hostd/hostd.log`.
 - The socket is `~/.local/state/mina/run/hostd/sock`, because macOS has no runtime folder such as `/run/user/UID`. `MINA_HOST_RUNTIME` sets another folder.
 - A socket path can have at most 103 bytes. With a longer path, the broker does not start, and it tells why.
-- The launcher must use the same folder: `MINA_HOSTD_RUNTIME`, else `~/.local/state/mina/run/hostd`.
+- The launcher uses the same folder: `MINA_HOSTD_RUNTIME`, else `MINA_HOST_RUNTIME`, else `~/.local/state/mina/run/hostd`.
 
 ### What replaces what
 
@@ -1022,7 +1034,7 @@ The command of a parameterized workload runs as `sandbox-exec -p PROFILE -D NAME
 ## Tests
 
 - `python3 host/test_hostd.py` runs an isolated broker against real systemd units, cgroups, file locks, and process trees. It uses no installed state. The tests cover:
-  - Authentication: the Pi process is accepted, directly and through bwrap. A shell child, a forged grant, and a sandboxed session opener are refused.
+  - Authentication: the Pi process is accepted directly, through bwrap, and through the Ubuntu `mina-bwrap` helper (only where the helper is installed). A worker under the helper is refused. A shell child, a forged grant, and a sandboxed session opener are refused.
   - Preflight and caching, status, and logs.
   - Restarts: verified, failed, approval levels, and refusal while resources are busy.
   - Stale deployments that block workloads.
@@ -1048,6 +1060,8 @@ The command of a parameterized workload runs as `sandbox-exec -p PROFILE -D NAME
 - `node --test test/host.test.mjs` covers the capability text, the exclusion of subagents, the handoff successor, delivery before acknowledgement, approval that the model cannot forge, and the sandbox binds.
   It also covers `policy_propose`, `inventory`, the one-line manifest of a project that is not registered, and the complete dialog text.
   A test with a real sandbox shows that the agent cannot write `~/.config/mina`.
+- On macOS, `node --test test/macos-host-session.test.mjs` runs the host session end to end: a real broker, and the Pi of a real instance that calls `mina_host`.
+  The instance is a launchd job under the outer profile. A command of the agent cannot reach the broker.
 - `node --test test/host-policy-cli.test.mjs` covers the `mina host` commands: exit codes, `apply`, `--dry-run`, the refusal without a terminal, `discover` with fixtures, and `edit`.
 
 ## Limits

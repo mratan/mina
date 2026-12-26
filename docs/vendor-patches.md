@@ -21,6 +21,7 @@ Mina pins its dependencies. One package carries local patches until upstream pro
 
 The first patch forwards Claude Code's `rate_limit_event` frames through Pi's `provider_stream_event` hook.
 The frames need no extra request. The footer (`extensions/codex-usage`) shows the reported plan limits.
+The footer also asks Claude Code for the limits through the usage request of the SDK, which needs no patch ([plan limits in the footer](models.md#plan-limits-in-the-footer)).
 Goal recovery (`extensions/goal/usage-resume.mjs`) uses rejected renewable limits to resume after the reported reset.
 Recovery accepts only events for the selected account and model. It never changes the selected provider or model.
 This patch first shipped in `0.2.4-mina.1`.
@@ -115,7 +116,9 @@ See [Two Claude accounts](models.md#two-claude-accounts) for login, selection, a
 
 ### When upstream provides equivalent support
 
-1. Check that the upstream release forwards rate-limit events and refusal notices, handles refused replies, keeps assistant messages when it resumes, turns telemetry off, and isolates account environments, transcripts, pools, anchors, and forks.
+1. Check that the upstream release forwards rate-limit events and refusal notices, handles refused replies, and keeps assistant messages when it resumes.
+   Also check that it turns telemetry off and lists `claude-opus-5-6` with a Claude Agent SDK that supports it.
+   It must also isolate account environments, transcripts, pools, anchors, and forks.
 2. Replace the carried dependency with that release in `package.json`.
 3. Run `npm install --ignore-scripts` and `npm test`.
 4. Adapt the owner profile configuration and tests to the upstream interface.

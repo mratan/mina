@@ -34,8 +34,11 @@ The `mina` command starts the Pi version that `package.json` pins. It starts Pi 
 Mina must not replace a Pi feature with its own version. `/model`, `/resume`, `/login`, and Pi's subcommands work as in Pi.
 If you already load a package that Mina also carries, for example your own `pi-goal`, Mina does not load its copy. It tells you which copy it skipped.
 
-The sandbox adds one exception to this rule. In the sandbox, Pi starts with `--no-extensions`, so executable project configuration (`.pi/` extensions, project prompt templates) does not load.
+Three cases load fewer of your own items. In the sandbox, Pi starts with `--no-extensions`, so executable project configuration (`.pi/` extensions, project prompt templates) does not load.
 Mina then loads only its own explicit layers, and in `--full` mode also your global skills, read-only. The reason is simple: project code that loads into the trusted Pi process runs outside the sandbox.
+
+Under `--nosandbox`, `--fast` and `--lean` do not load your extensions or context files. `--lean` also does not load your skills.
+An explicit `--subagents` while your settings load `pi-subagents` loads no extension from your settings ([delegation](delegation.md#other-delegation-extensions)).
 
 ## The parts
 
@@ -49,6 +52,7 @@ Mina then loads only its own explicit layers, and in `--full` mode also your glo
 | Codemode | `extensions/codemode/`, `sandbox/codemode-runner.mjs` | `mina_codemode`: a script over the read-only research tools, in an offline worker. The controller checks, runs, and records each tool call. See [research literature](research-literature.md#scripts-over-the-research-tools-mina_codemode). |
 | Sandbox | `sandbox/`, `extensions/sandbox/`, `lib/instance-runtime.mjs` | The worker for each command and file operation, the protected check runner, and the systemd scope of the instance. See [the sandbox boundary](sandbox.md). |
 | Subagents | `extensions/delegates/` | The `Agent` tool: bounded children with a fixed tool set and recorded receipts. See [delegation](delegation.md). |
+| Repetition guard | `extensions/repetition-guard/`, `lib/repetition-guard.mjs` | Stops a reply that repeats a word or a short phrase, and retries it once. Children use the same guard. `MINA_REPETITION_GUARD=0` turns it off. See [usage](usage.md#when-a-reply-repeats-itself). |
 | Endpoint slots | `extensions/slots/`, `lib/endpoint-slots.mjs` | The requests of all Mina processes to a local server with a fixed number of sessions share its slots and wait in order. See [usage](usage.md#shared-endpoint-slots). |
 | Host client | `extensions/host/` | The `mina_host` tool, the capability list in the system prompt, and alarm delivery. |
 | Host broker | `host/` | `mina-hostd`, a user service outside the sandbox. It does only registered operations. See [the host profile](host-profile.md). |
@@ -58,6 +62,7 @@ Mina then loads only its own explicit layers, and in `--full` mode also your glo
 ### How the parts fit
 
 1. The launcher makes a new instance ID and a systemd scope for the instance. The scope holds the CPU, memory, and process limits.
+   At the memory limit, the kernel stops the largest process of the scope. The rest of the instance, Pi included, continues (systemd `OOMPolicy=continue`).
 2. Pi runs as the trusted controller inside an outer bubblewrap layer. This layer has a read-only root and a private `/tmp` and runtime folder.
    On Ubuntu, the outer layer uses a root-owned copy of bubblewrap with its own AppArmor profile, so that the workers can start inside it ([Ubuntu AppArmor](sandbox.md#ubuntu-apparmor)).
    Before Pi starts, the launcher tests that a worker can start in the outer layer. If it cannot, Mina refuses to start.
@@ -66,6 +71,8 @@ Mina then loads only its own explicit layers, and in `--full` mode also your glo
 5. The research tools run in the controller. The literature servers run in their own bubblewrap sandboxes, each behind its own proxy.
 6. The model provider runs in the controller. For `claude-sdk` models, the controller starts the Claude Code binary of the SDK.
 7. If the project is registered with the host broker, the launcher binds only the broker socket folder and a grant file for this launch into the outer layer. The workers do not see them.
+
+These steps describe Linux. On macOS, Seatbelt profiles and launchd jobs replace bubblewrap and the systemd scope ([macOS](macos.md)).
 
 The agent cannot read Mina's own code from a worker, except its skills and Pi's documentation.
 A gate whose source the agent can read is a gate that the agent can learn to satisfy without the work. Thus, a refusal from Mina must tell the agent what it needs.
@@ -226,7 +233,7 @@ Mina has a trusted control plane and an untrusted tool plane.
 - **The trusted control plane** holds credentials, approval records, budgets, the protected check snapshots, and the verification policy.
   It includes Pi, Mina's layers, the model provider, the research tools, and the host broker.
 - **The untrusted tool plane** runs repository code, package installation scripts, commands that the model writes, and the tool calls of subagents.
-  It runs in the workers.
+  It runs in the workers. The exception is host children under `--nosandbox` ([delegation](delegation.md#where-children-run)).
 
 Only explicit capabilities connect the two planes: the declared folders, the network level, and the registered host operations.
 The tool plane gets the same file, credential, process, IPC, device, and network limits in each place where it runs: the main agent's commands, the subagents, and the checks.

@@ -3,7 +3,7 @@
 Compaction and handoff default to 40% and 60% of the context window, capped at 250K and 350K tokens.
 This document gives the reason for the caps.
 
-- Claude Opus 5.5 (1M window) compacts at 250K and hands off at 350K.
+- Claude Opus 5.5 and 5.6 (1M window) compact at 250K and hand off at 350K.
 - `gpt-6.1-sol` (500K window) compacts at 200K and hands off at 265K, below its 272K API price tier.
 - A local model on a shared server uses the values of its tuning file ([models](models.md#a-local-model-on-a-shared-server)).
 
@@ -30,7 +30,7 @@ The value of one percent depends on the plan. If you need absolute numbers, cali
 `scripts/threshold-economics.py` simulates sessions from parameters measured in long agentic sessions, one on each model. The values are in `scripts/threshold-economics.json`:
 - context growth per request: 2.6K (Claude), 1.9K (`gpt-6.1-sol`);
 - output per request: 1.0K and 0.5K;
-- a fresh session starts at about 40K and re-reads about 50K of inputs;
+- a fresh session starts at about 42K (Claude) and 32K (`gpt-6.1-sol`), and re-reads about 50K of inputs;
 - compaction leaves about 38K + 25% of the context. Its summary request reads the whole context without a cache hit;
 - after two compactions, the session hands off at the compaction threshold.
 

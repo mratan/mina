@@ -16,6 +16,5 @@ A contact address for the polite-pool APIs (OpenAlex, Crossref, Unpaywall, NCBI,
 you set `RESEARCH_EMAIL`. Without it, Unpaywall is skipped.
 
 Documentation: [docs/research-literature.md](../docs/research-literature.md),
-[docs/literature/broker.md](../docs/literature/broker.md),
-[docs/literature/broker-cancellation.md](../docs/literature/broker-cancellation.md) and
+[docs/literature/broker.md](../docs/literature/broker.md) (with its section on cancellation, deadlines, and cost) and
 [docs/literature/supplements.md](../docs/literature/supplements.md).

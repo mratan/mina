@@ -45,6 +45,7 @@ The repository includes these tuning files:
 |---|---|---|---|---|
 | `openai-codex/gpt-6.1-sol` | `--full` | 500,000 | 200,000 tokens | 265,000 tokens (less than the 272K price tier of the API) |
 | `claude-sdk/claude-opus-5-5` | `--full` | 1,000,000 | 250,000 tokens | 350,000 tokens |
+| `claude-sdk/claude-opus-5-6` | `--full` | 1,000,000 | 250,000 tokens | 350,000 tokens |
 | `claude-sdk/claude-haiku-5-5` | `--full` | 1,000,000 | 70,000 tokens | 95,000 tokens (less than the 100K price tier of Haiku) |
 | Other models | `--full` | From Pi | 40% of the window, maximum 250,000 | 60% of the window, maximum 350,000 |
 
@@ -158,7 +159,13 @@ Mina then keeps room in the pool for one reply, one compaction job, and each run
 - While subagents run, a handoff resets the context in place, and the subagents continue.
 
 In the example, the cap is 91,072 tokens without subagents, 71,072 with one, and 51,072 with two.
-Mina cannot see other Mina instances or other clients of the server. Thus, run only one Mina instance at a time on such a server.
+Mina cannot see the memory use of other Mina instances or of other clients. Thus, with `pool`, run only one Mina instance at a time on such a server.
+
+The `pool` key protects the memory of the server. The number of server sessions (llama.cpp `--parallel`, gufo `--sessions`) is a second limit.
+If more conversations than sessions use the server, it loses its cache and reads the full context again on almost each turn.
+To prevent this, name the provider in `~/.config/mina/slots.json`.
+Then the main sessions and subagents of all your Mina processes share the sessions of the server, and requests wait in order ([shared endpoint slots](usage.md#shared-endpoint-slots)).
+The `pool` reserves still count only this instance.
 
 ## Claude through the Claude Agent SDK
 
@@ -235,7 +242,16 @@ The footer shows the plan limits of the sign-in of the session:
 |---|---|---|
 | `openai-codex/*` | `Codex 5h … · wk …` | The usage endpoint of the sign-in. It uses no model quota. |
 | `anthropic/*` | `Claude 5h …` | The usage endpoint of Pi's Anthropic sign-in. |
-| `claude-sdk/*` and its profiles | `Claude Code 5h …`, one line for each account | The limits that Claude Code sends with its replies. The line shows after the first reply of a session. |
+| `claude-sdk/*` and its profiles | `Claude Code 5h … · wk …`, one line for each account | The usage request of the Claude Agent SDK, and the limits that Claude Code sends with its replies. |
+
+The usage endpoints and the usage request use no model quota, so each line shows before the first prompt.
+The footer asks again every five minutes and after turns.
+
+For the `claude-sdk` line, Mina starts a short Claude Code process that sends no prompt.
+This process gets the limits with the Claude Code sign-in of the account, and then stops.
+Mina does not read the credentials of the account. An account profile uses its own `configDir`.
+The Claude Agent SDK marks this usage request as experimental.
+If the request is not available or fails, the line shows only the limits that come with the replies.
 
 Anthropic can send requests from Pi's own Anthropic OAuth to extra usage instead of plan limits.
 If the account has no extra-usage budget, requests fail with `400 Third-party apps now draw from extra usage, not plan limits`.

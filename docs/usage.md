@@ -34,13 +34,14 @@ Mina has three modes. The tuning file of the model gives the default mode. A fla
 |---|---|---|
 | `--full` | All Mina layers, your own Pi skills, and the top-level `AGENTS.md` and `CLAUDE.md` of the project | Cloud models |
 | `--fast` | All Mina layers, without your own skills and without `AGENTS.md` or `CLAUDE.md` | Local models: a smaller first prompt |
-| `--lean` | Pi's basic tools, goals, compaction, and handoff. No research tools. | The smallest prompt |
+| `--lean` | Pi's basic tools, goals, compaction, handoff, and subagents. No research tools and no `mina_codemode`. | The smallest prompt |
 
 In the sandbox, Mina reads `AGENTS.md` and `CLAUDE.md` through the worker. The agent must read files that these files refer to.
 Executable configuration of the project (`.pi/` extensions, project skills, prompt templates) does not load.
 Extensions of global Pi packages stay off unless Mina loads them explicitly.
 Pi's built-in `mcp`, `codemode`, `tool-search`, and `llama.cpp` extensions stay off in the sandbox.
 In `--full` and `--fast`, also with `--nosandbox`, Mina's `mina_codemode` runs scripts over the research tools in offline sandbox workers ([research literature](research-literature.md#scripts-over-the-research-tools-mina_codemode)).
+This tool needs bubblewrap. Without bubblewrap, the tool refuses each script. On macOS, the tool does not load.
 
 ### Other flags, commands, and variables
 
@@ -48,7 +49,7 @@ In `--full` and `--fast`, also with `--nosandbox`, Mina's `mina_codemode` runs s
 |---|---|
 | `--mina-dry-run` | Shows the Pi command, the tuning file, the sandbox, and where the tools of subagents run. On Linux, it also shows the bubblewrap of the outer layer (`sandbox.outer`) and if a worker can start in it (`sandbox.workers`). Pi does not start. |
 | `--verbose` | Shows the instance ID, the local limits, and the stop command at startup. |
-| `mina install`, `remove`, `update`, `list`, `config`, `auth`, `mcp` | Pi's own subcommands. They run as in Pi. |
+| `mina install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp` | Pi's own subcommands. They run as in Pi. |
 | `mina status`, `mina status ID`, `mina stop ID` | Show and stop Mina instances ([the sandbox](#limits-and-instances)). |
 | `mina sandbox unlink-git-objects [--dry-run] DIR` | Gives each hard-linked git object of a local clone its own copy ([the sandbox](#what-the-agent-can-see)). |
 | `mina host discover\|show\|validate\|apply\|edit` | Shows and changes the host policy ([host operations](#host-operations)). |
@@ -61,6 +62,7 @@ In `--full` and `--fast`, also with `--nosandbox`, Mina's `mina_codemode` runs s
 | `MINA_HOST=0` | Disables the host broker for this launch. |
 | `MINA_TUNING_FILE=path.json` | Replaces the tuning file of the model. |
 | `MINA_MODELS_DIR=folder` | The folder of your own tuning files. The default is `~/.config/mina/models/`. |
+| `MINA_METRICS_FILE=path` | The file of the local measurements ([compaction details](models.md#compaction-details)). The default is `~/.cache/mina/metrics.jsonl`. |
 
 All other arguments go to Pi, for example `-c` (continue), `--resume`, and `--model`.
 Pi's subcommands work as in Pi, for example `mina install npm:<package>`.
@@ -154,7 +156,7 @@ The agent records your report with `mina_operator_status`. This record is not an
   - A change to the checks or their results.
 
   A run that waits with `goal_wait` for a live broker job does not count.
-- **Provider errors.** After a transient provider error, Mina resumes the goal after 2, 5, and 15 minutes.
+- **Provider errors.** After a transient provider error, Mina resumes the goal after 2, 5, and 15 minutes by default (tuning key `provider_retry.delays_s`).
 - **Usage limits.** When the provider reports a reset time, Mina waits until that time plus one minute, then resumes the same goal.
   Codex OAuth and Anthropic OAuth support usage endpoints. Claude SDK uses reset events from its own account, including configured account profiles.
   API models require explicit reset information from their errors or 429 response headers.
@@ -236,9 +238,9 @@ During a handoff, Mina holds the messages that you type and delivers them in the
 During a quota wait, the messages stay in the operator ledger without starting a model turn.
 An automatic handoff does not wait for running subagents. It resets the context in place, and the subagents continue.
 If a handoff does not start within 120 seconds, Mina cancels it and delivers the held messages in the current session.
+This limit does not apply while `/mina-handoff` waits for subagents.
 If Mina stops after the agent wrote a handoff note but before the handoff, the next start asks you to finish the handoff or to discard the note.
 A note that the work has moved past is not used again.
-This limit does not apply while `/mina-handoff` waits for subagents.
 
 ## Subagents
 
@@ -249,12 +251,17 @@ The agent can start subagents with the `Agent` tool.
 |---|---|
 | `delegate`, `general-purpose` | Read, write, edit, bash, and the research tools |
 | `independent` | Read-only |
-| `researcher` | Read-only and the research tools |
+| `researcher` | Read-only, the research tools, and `mina_codemode` (not with `--subagents host`) |
 | Your own type | Defined in `~/.pi/agent/agents/<type>.md` or `.pi/agents/<type>.md` |
 
 - A maximum of eight subagents run at the same time. Set `MINA_MAX_SUBAGENTS` to a positive integer to change this.
 - The number of subagents that one launch of Mina can start in total has no limit.
 - Each subagent has a maximum of 100 turns by default (200 at most).
+- A subagent cannot see its turn count. After each turn, Mina adds a status line such as `[turn 23/60]` to the last tool result.
+  One turn before the limit, Mina tells the subagent that its next reply is its last turn.
+  The `status_line` (`off`, `turns`, `full`) and `nudges` (`off`, `final`, `commit+final`) keys control this.
+  Put these keys in the role file, or in `minaChildBudget` in Pi's `settings.json`. An invalid value refuses the launch.
+  See [turn status and nudges](delegation.md#turn-status-and-nudges).
 - By default, the tools of subagents run in sandbox workers, also with `--nosandbox`. They have no host access.
 - A model request of a subagent that fails with a connection error or a timeout is retried at most two times. No tool call runs again.
 
@@ -320,8 +327,10 @@ The agent follows the research skill `skills/mina-research` and uses these tools
 | `citation_expand` | Lists the references of a paper and the papers that cite it |
 | `literature_db` | Sends one read-only request to PubMed, bioRxiv, arXiv, Semantic Scholar, or OpenAlex |
 | `supplement_get` | Lists or reads one linked supplement of a paper (CSV, TSV, XLSX, ZIP, or PDF) |
+| `mina_codemode` | Runs a short script that calls the research tools in this table, in an offline sandbox worker (Linux only) |
 
 The research tools load in `--full` and `--fast`.
+A subagent gets the research tools only from the main session. Thus in `--lean`, a `researcher` subagent has only the read-only tools.
 
 ### The research protocol
 
@@ -419,7 +428,7 @@ Credentials stay hidden also inside folders that you add, for example `~/.ssh`, 
 | `--sandbox-net open` | Commands can connect to public hosts on ports 80 and 443 through a proxy. The proxy refuses private, LAN, and loopback addresses. This is the default. |
 | `--sandbox-net packages` | Commands can connect only to package hosts: npm, PyPI, GitHub, GitLab, crates.io, Go, conda, Bioconductor, and CRAN. |
 | `--sandbox-net offline` | Commands have no network. |
-| `--nosandbox` | Turns off the sandbox and the local limits for Pi and its tools. By default, subagents still run in sandbox workers ([subagents](#subagents)). |
+| `--nosandbox` (or `--no-sandbox`) | Turns off the sandbox and the local limits for Pi and its tools. By default, subagents still run in sandbox workers ([subagents](#subagents)). |
 | `--subagents sandbox\|host\|off` | Selects where the tools of subagents run ([subagents](#subagents)). |
 
 The network modes apply to the agent's commands. They do not apply to the model provider or to the research tools.
@@ -481,9 +490,12 @@ Each launch of Mina is an instance with its own systemd scope (on macOS: its own
 | Limit | Default | Key in `limits` |
 |---|---|---|
 | Memory | Half of the host memory, maximum 32 GiB | `memoryBytes` |
-| CPU | 8 cores | `cpuPercent` (800 = 8 cores) |
+| CPU | 8 cores, or all cores if the host has fewer | `cpuPercent` (800 = 8 cores) |
 | Processes and threads | 1024 | `maxProcesses` |
 | Total time | No limit | `maxWallS` |
+
+On Linux, when the instance gets to its memory limit, the kernel stops the largest process, for example a build or a test.
+The other processes of the instance continue, and the agent is one of them.
 
 Each process and each thread in the instance counts against `maxProcesses`.
 This includes subagents, their commands, and the workers of Mina.
@@ -626,7 +638,7 @@ Mina replaces the footer of Pi with two lines:
 
 - **Line 1:** The folder, the git branch, and the session name. On the right: the context use (for example `10.1%/1.0M (auto)`) and the model with its thinking level.
   After a fallback for a refused Claude reply, the model shows as `selected → answering`.
-- **Line 2:** The status of the extensions. The goal is first, for example `/goal mode active · 37m · automatic 0/100`.
+- **Line 2:** The status of the extensions. The goal is first, for example `/goal mode active · 37m · automatic 0/25`.
   `automatic` counts the replies that pi-goal started itself, against the limit in `~/.pi/agent/pi-goal.json`.
 
 The footer also shows the plan limits of the sign-in ([the models guide](models.md#plan-limits-in-the-footer)).
@@ -635,11 +647,11 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 
 | File | What it holds |
 |---|---|
-| `~/.pi/agent/` | The normal Pi configuration: sign-ins, models, packages, agents, and skills |
+| `~/.pi/agent/` | The normal Pi configuration: sign-ins, models, packages, agents, and skills. `minaChildBudget` in `settings.json` sets the turn status of subagents. |
 | `~/.pi/agent/pi-goal.json` | Goal limits, for example `automaticTurns` |
 | `~/.pi/agent/hot-compact.json` | Compaction settings. The `hot_compact` key of a tuning file overrides them. |
 | `~/.pi/agent/claude-sdk.json` | Claude account profiles |
-| `~/.config/mina/sandbox.json` | Sandbox settings: data folders, hidden paths, network, and limits |
+| `~/.config/mina/sandbox.json` | Sandbox settings: data folders, hidden paths, network, the command timeout (`commandTimeoutS`), and limits |
 | `~/.config/mina/host.json` | Host broker registry: services, GPU resources, and workloads |
 | `~/.config/mina/slots.json` | The local providers with a fixed number of sessions ([shared endpoint slots](#shared-endpoint-slots)) |
 | `$PI_RESEARCH_KEYS_DIR`, `<mina>/keys/`, or `~/.config/mina/keys/` | Research keys ([keys and services](#keys-and-services)) |
@@ -666,5 +678,5 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 | The first reply of a local model takes minutes | Use `--fast` or `--lean`. A long conversation that left the cache of the server is read again once. |
 | A literature tool reports that a server stopped | Run `npm run literature:install` again. |
 | `400 Third-party apps now draw from extra usage` | Use `claude-sdk/*` instead of `anthropic/*`, or add extra-usage budget to the account. |
-| The `Claude Code` footer is empty after a restart | It shows after the first reply of the session. |
+| The `Claude Code` footer is empty, or shows only `5h` | The usage request of Claude Code failed or is not available. The line then shows only the limits that come with the replies ([plan limits](models.md#plan-limits-in-the-footer)). |
 | `git-push` refuses | Read the `reason` in the JSON output. For findings, remove the secret from the commits. The gate never force-pushes. |

@@ -316,9 +316,14 @@ Prompt modes control what Mina loads:
 | `--fast` | Mina tools and research, without your skills or project instructions |
 | `--lean` | Core tools, goals, compaction, and handoff, without research |
 
+Mina stops a reply that repeats a word or phrase many times, and retries it once.
+If the retry also repeats, the turn stops ([when a reply repeats itself](docs/usage.md#when-a-reply-repeats-itself)).
+
 For local servers, Mina can reserve shared context memory for replies, compaction, and subagents.
 It refuses subagents that exceed the configured pool budget.
 This budget covers one Mina instance, not other clients of the server.
+A local server with a fixed number of sessions can share them among all Mina sessions and subagents.
+To set this, use `~/.config/mina/slots.json` ([shared endpoint slots](docs/usage.md#shared-endpoint-slots)).
 See [long sessions](docs/usage.md#long-sessions) and [model tuning](docs/models.md).
 
 ### Web and literature research
@@ -338,6 +343,7 @@ Coverage reports identify failed sources and searches with no results.
 | `citation_expand` | References and papers that cite a study |
 | `literature_db` | Direct read-only requests to PubMed, bioRxiv, arXiv, Semantic Scholar, or OpenAlex |
 | `supplement_get` | Selected rows, sheets, archive members, or text from linked CSV, TSV, XLSX, ZIP, or PDF supplements |
+| `mina_codemode` | A short script that calls the read-only research tools many times. The script runs in an offline worker of its own, and Mina checks and records each call. Linux only. Without bubblewrap, it refuses. |
 
 Paper passages retain section, version, source, and completeness information.
 The broker tries several open-access sources and labels partial text.
@@ -387,6 +393,8 @@ Command network access has three modes:
 These flags govern commands, not the separate model and research connections.
 Resource limits apply to each instance.
 To change a limit, for example the number of processes and threads, set `limits` in `~/.config/mina/sandbox.json` (see [limits and instances](docs/usage.md#limits-and-instances)).
+If the agent gives no timeout, a command stops after 120 seconds.
+To change this default, set `commandTimeoutS` in `~/.config/mina/sandbox.json`.
 `mina status` lists instances, and `mina stop ID` stops an instance and its processes.
 
 Mina also checks git storage at startup.
@@ -399,7 +407,7 @@ The sandbox has important limits:
 
 - The agent can change or delete files in the project and other writable folders.
 - Project data can leave through model requests, research tools, and permitted public web requests.
-- Host workloads and `--nosandbox` sessions have separate, broader access. Under `--nosandbox`, only the tool calls of subagents stay in sandbox workers.
+- Host workloads and `--nosandbox` sessions have separate, broader access. Under `--nosandbox`, only two things stay in sandbox workers: the tool calls of subagents, and the scripts of `mina_codemode` (Linux).
 
 See [the sandbox boundary](docs/sandbox.md) for the threat model and [sandbox usage](docs/usage.md#the-sandbox) for controls.
 
@@ -445,6 +453,11 @@ Each role has an explicit tool set.
 The parent can steer a running subagent and read its paged results.
 Mina records tool calls and why each subagent stops. A normal stop does not prove that the task is complete.
 Mina can retry a transient model request without repeating completed tool calls.
+Each child sees its turn number and limit (`[turn 23/60]`) on the last tool result of each turn.
+Before its final turn, the child gets one note.
+To change this, set `minaChildBudget` in Pi settings, or set the same keys in the frontmatter of the role.
+A child whose reply repeats itself stops with `termination: "repetition"`.
+The parent can then start a fresh child from the records of the stopped child (`salvage_from`).
 Completed reports remain available after context compaction.
 See [subagents](docs/usage.md#subagents) and [delegation](docs/delegation.md).
 
@@ -479,7 +492,7 @@ Mina combines these projects with its own goal checks, handoffs, literature brok
 
 | Project | Role in Mina |
 |---|---|
-| [Pi](https://github.com/earendil-works/pi) | Agent loop, model providers, terminal UI, tools, and session storage |
+| [Pi](https://github.com/earendil-works/pi) | Agent loop, model providers, terminal UI, tools, session storage, and the QuickJS runtime of `mina_codemode` (pi-codemode) |
 | [pi-goal](https://github.com/narumiruna/pi-extensions/tree/main/packages/pi-goal) | Goal loop and continuation controls |
 | [pi-hot-compact](https://github.com/cheetahbyte/pi-kit/tree/main/packages/pi-hot-compact) | Background context compaction and session recall |
 | [pi-subagents](https://github.com/tintinweb/pi-subagents) | Delegation UI components and role presentation. Mina supplies the sandboxed child runtime and evidence records. |
@@ -511,7 +524,7 @@ See [vendor patches](docs/vendor-patches.md), [web-search attribution](adapters/
 | [Models](docs/models.md) | Provider selection, Claude accounts, local models, and context thresholds |
 | [Sandbox boundary](docs/sandbox.md) | Trust assumptions, protections, limits, and stop procedures |
 | [Host profile](docs/host-profile.md) | Setup, project access, GPU coordination, jobs, and monitors |
-| [Delegation](docs/delegation.md) | Subagent evidence and reports |
+| [Delegation](docs/delegation.md) | Where children run, turn status, repetition stops, evidence, and reports |
 | [macOS](docs/macos.md) | Native helpers, privacy permissions, and platform differences |
 | [Architecture](docs/architecture.md) | Components, tuning keys, and trust boundaries |
 | [Research infrastructure](docs/research-literature.md) | Literature services and data sources |
@@ -537,6 +550,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for broker tests and development procedur
 
 Mina uses the [MIT license](LICENSE).
 Third-party components retain their own licenses.
+The Claude Agent SDK, which `npm ci` installs, uses the terms of Anthropic.
 The literature installer adds PyMuPDF packages under GNU AGPL-3.0.
 SearXNG also uses GNU AGPL-3.0.
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before distribution or service deployment.

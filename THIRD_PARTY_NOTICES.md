@@ -19,7 +19,10 @@ download them, and their own licenses apply.
 
 - **npm dependencies** in `package-lock.json` and `services/literature-mcp/package-lock.json`, for example the Pi
   coding agent, `@cyanheads/pubmed-mcp-server`, `@cyanheads/arxiv-mcp-server` and `@cyanheads/biorxiv-mcp-server`.
-  They use MIT, ISC, BSD or Apache-2.0 licenses.
+  Most use MIT, ISC, BSD, 0BSD, BlueOak-1.0.0, Unlicense or Apache-2.0 licenses.
+- **Claude Agent SDK** (`@anthropic-ai/claude-agent-sdk` and its platform packages, a dependency of
+  `pi-claude-subscription`) is not open source. It is © Anthropic PBC, and the legal agreements of Anthropic apply
+  (https://code.claude.com/docs/en/legal-and-compliance). Mina does not include its code.
 - **Python packages** in `services/literature-mcp/requirements.lock.txt`, for example `semantic-scholar-mcp` (MIT)
   and `onnxruntime` (MIT).
 - **PyMuPDF, pymupdf4llm and pymupdf-layout** (`services/literature-mcp/requirements.lock.txt`) convert PDF papers to

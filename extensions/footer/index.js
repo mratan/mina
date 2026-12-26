@@ -62,8 +62,8 @@ export function refusalNotice(r) {
 }
 
 // Line 2: the goal first (so a narrow terminal never cuts it off), then the other statuses by key, as Pi orders them.
-// pi-goal's text starts with the goal's state ("active 37m · automatic 0/100", "paused · …", "waiting <reason> · …").
-// An active goal reads "/goal mode active · 37m · automatic 0/100"; other states "/goal paused · …".
+// pi-goal's text starts with the goal's state ("active 37m · automatic 0/25", "paused · …", "waiting <reason> · …").
+// An active goal reads "/goal mode active · 37m · automatic 0/25"; other states "/goal paused · …".
 export function goalText(text) {
   const t = clean(text);
   if (t === 'active' || t.startsWith('active ')) {

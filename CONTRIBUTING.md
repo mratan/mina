@@ -29,6 +29,7 @@ Mina is Pi with layers on top. Each change must keep this rule:
 | `extensions/codemode/` | `mina_codemode`: the allowlist of research tools, the checks of the worker messages, the dispatch and the call records. The script runs in `sandbox/codemode-runner.mjs`, in an offline worker. |
 | `extensions/delegates/` | The `Agent` tool, child records and receipts, and the subagent display. `execution.mjs` selects where child tools run (sandbox workers or host). |
 | `extensions/host/` | The `mina_host` client of the host broker. |
+| `extensions/repetition-guard/`, `lib/repetition-guard.mjs` | Detect repeated words or phrases in a model stream and retry the reply once. |
 | `extensions/identity/`, `extensions/footer/`, `extensions/codex-usage/` | The identity prompt section, the footer, and the plan limits. |
 | `sandbox/` | The sandbox rules (`sandbox.mjs`), the worker and its client, project file access for trusted code, and the protected check runner. |
 | `contrib/apparmor/` | The AppArmor profile and install script for the outer layer of the sandbox on Ubuntu (`mina-bwrap`). |

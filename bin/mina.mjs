@@ -56,7 +56,7 @@ export function layers(mode, skip = new Set(), { sandboxed = false, delegates = 
   // extensions/host does nothing unless the launcher opened a host session (openHostSession).
   const base = [join(REPO, 'extensions/identity'), ...(sandboxed ? [join(REPO, 'extensions/sandbox')] : []), join(REPO, 'extensions/host'),
     ...(skip.has('codex-usage') ? [] : [join(REPO, 'extensions/codex-usage')]),
-    join(REPO, 'extensions/footer'),
+    join(REPO, 'extensions/footer'), join(REPO, 'extensions/repetition-guard'),
     // Claude through the Claude Agent SDK on the local Claude Code login (provider claude-sdk); pinned in package.json.
     ...(skip.has('claude-sdk') ? [] : [join(REPO, 'node_modules/pi-claude-subscription')])];
   const goal = skip.has('goal') ? [] : [join(REPO, 'extensions/goal')];

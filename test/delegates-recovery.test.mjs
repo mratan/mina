@@ -33,6 +33,20 @@ test('a connection error is retried once the child has kept its tool result, and
   } finally { await f.shutdown(); }
 });
 
+test('a child retries repetitive output once without exposing it in the next request', { skip: needsSandbox }, async () => {
+  const repeated = 'retry repeat '.repeat(32);
+  const f = await fixture([fauxAssistantMessage(repeated), (ctx) => {
+    assert.ok(!JSON.stringify(ctx.messages).includes(repeated));
+    return done();
+  }]);
+  try {
+    const out = body(await f.call('Agent', { prompt: 'x', description: 'x', run_in_background: false }));
+    assert.equal(out.status, 'completed', out.error);
+    assert.equal(out.turns, 1);
+    assert.equal(f.faux.state.callCount, 2);
+  } finally { await f.shutdown(); }
+});
+
 test('transport retries stop at two; the child fails as transport and keeps the error', { skip: needsSandbox }, async () => {
   const f = await fixture([failed('Connection error.'), failed('Request timed out.'), failed('Connection error.'), done()], { settings: FAST });
   try {

@@ -137,6 +137,58 @@ the retry, and the child fails with the error. `retries` lists each retry with i
 
 Mina does not retry an output-limit cutoff, a refused or aborted request, or a failed tool call.
 
+## Repetition stops
+
+Mina stops a reply that repeats a word or a short phrase many times, and it retries the reply once
+([usage](usage.md#when-a-reply-repeats-itself)). If the retry also repeats, the child fails with `termination: "repetition"`.
+
+The child does not wait for anything. Its run ends. Its receipts, its completed tool results, and its transcript stay. The
+stopped reply and its tool calls do not enter its context. The parent sees the failure in the `Agent` result, or in the
+completion message of a background child.
+
+The record of the child has `repetition`:
+
+| Field | Meaning |
+|---|---|
+| `block` | `text` or `thinking`: the part of the reply that repeated. |
+| `unit` | The repeated word or phrase (at most six words). |
+| `turn` | The turn of the child in which the loop occurred. |
+| `contextTokens` | The size of the context before that reply. |
+| `failuresInTask` | The repetition failures of all children of this task on this branch. |
+
+The same context led into the loop twice: in the reply and in its retry. Thus a plain "continue" tends to loop again.
+The error of the child gives the parent these options:
+
+1. Start a fresh child with `salvage_from: "<child id>"`, and give the direction in the prompt. See below.
+2. Resume the child with a message that names the loop and asks for one concrete different step, or for a write-up of
+   the partial results now.
+3. Do the remaining work in the parent, or split the task.
+
+After two repetition failures in one task, Mina refuses a resume of the task's children before any model request. The
+parent can still use `salvage_from` or do the work itself. The count includes all children of the task on the branch,
+for example a fresh child that also looped.
+
+### A fresh start (`salvage_from`)
+
+`salvage_from` names a finished child on the current branch. Mina starts a new child for the same task, with the role
+of the call. The earlier context is not carried over. The first message of the new child is a brief that Mina writes from
+the transcript of the earlier child:
+
+- how the earlier child ended, for example the repeated phrase;
+- its original task;
+- each tool call that completed: the tool, the arguments, `ok` or `error`, and the first 200 characters of the result
+  (the last 80 calls);
+- its last report;
+- the prompt of the call, as the direction for this attempt.
+
+Stopped replies and their tool calls are not in the brief. The new child gets a new id. Its record has `salvagedFrom`.
+`salvage_from` works after any failure, not only after a repetition stop. It cannot be used with `resume` or with a
+different `task_id`. A child that still runs cannot be the source.
+
+Each retry and each stop for repetition is also an entry of the child's transcript (`mina-repetition`): the action, the
+block, the repeated unit, the model, the thinking level, the context size and the turn. These entries are data for later
+changes of the guard. They do not go to the model.
+
 ## Instructions to every child
 
 Each child's system prompt ends with the same instruction, whatever its role file says. It tells the child to use its own
@@ -212,6 +264,7 @@ that the child process stopped without an error, not that the assignment was don
 | `context_overflow` | The context did not fit the model's window. |
 | `turn_limit` | The child used all its turns. |
 | `stopped` | A person stopped the child. |
+| `repetition` | Mina stopped a reply that repeated a word or phrase, after one retry ([repetition stops](#repetition-stops)). |
 | `aborted` | The model request was aborted for another reason. |
 | `shutdown` | The runtime shut down during the run. |
 | `exception` | The run failed with an internal error. |

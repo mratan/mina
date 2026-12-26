@@ -8,6 +8,8 @@ import { readFileSync } from 'node:fs';
 import { join, relative, resolve, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createTransport, describeExecution } from './execution.mjs';
+import { guardRepetition, REPETITION_ENTRY } from '../../lib/repetition-guard.mjs';
+import { salvageBrief, repetitionError, REPETITION_RESUME_LIMIT } from './salvage.mjs';
 import { createDelegateUI, renderAgentCall, renderAgentResult, renderChildCall, renderChildResult, clean } from './ui.mjs';
 import { createChildCodemodeTool, codemodeWorkersAvailable, CODEMODE_ALLOWLIST, CODEMODE_TOOL_NAME } from '../codemode/tool.mjs';
 
@@ -168,7 +170,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
   // `termination` says how the child's run ended (normal, or the failure cause); it says nothing about the task.
   const outcome = (r) => ({ lifecycle: r.status, ...(r.termination ? { termination: r.termination } : {}), task: 'unknown', evidence: 'unknown' });
   const terminationOf = (r, last, thrown) => r.stopped ? 'stopped' : retired ? 'shutdown' : r.turnLimit ? 'turn_limit' : thrown ? 'exception'
-    : last?.stopReason === 'length' ? 'output_limit' : last?.stopReason === 'aborted' ? 'aborted'
+    : last?.stopReason === 'length' ? 'output_limit' : last?.stopReason === 'aborted' ? (r.repetitionStop ? 'repetition' : 'aborted')
     : last?.stopReason === 'error' ? (isContextOverflow(last, r.agent?.state.model?.contextWindow ?? 0) ? 'context_overflow'
       : isRetryableAssistantError(last) ? 'transport' : 'provider_error') : 'other';
   const published = (r) => ({ id: r.id, description: r.description, type: r.type, status: r.status,
@@ -176,7 +178,8 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
     turns: r.turns, tools: r.tools, transcript: r.transcript,
     requiredTools: r.requiredTools, taskId: r.taskId, supersedes: r.supersedes, revision: r.revision, resultRevision: r.resultRevision,
     receipts: receiptSummary(r), commands: commandSummary(r), retries: r.retries?.length ? r.retries.map((x) => ({ ...x })) : undefined,
-    execution: r.execution ? { ...r.execution } : undefined, outcome: outcome(r) });
+    execution: r.execution ? { ...r.execution } : undefined, outcome: outcome(r),
+    repetition: r.repetition ? { ...r.repetition } : undefined, repetitionFailures: r.repetitionFailures || undefined, salvagedFrom: r.salvagedFrom });
   const display = (r) => ({ startedAt: r.startedAt, completedAt: r.completedAt, toolUses: r.toolUses, lifetimeUsage: r.lifetimeUsage,
     stopped: r.stopped, modelName: r.invocation?.modelName });
 
@@ -319,6 +322,35 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
     if (busy) throw new Error(`Task ${taskId} already has a running child (${busy.id}). Steer it, wait for it, or stop it before a retry.`);
   }
 
+  // The repetition failures of a task on this branch: each child's count, from its freshest record.
+  function repetitionFailures(ctx, taskId, extra) {
+    const view = branchView(ctx);
+    const ids = new Set([...(view.tasks.get(taskId)?.attempts ?? []), ...(extra ? [extra.id] : [])]);
+    let n = 0;
+    for (const id of ids) n += (extra?.id === id ? extra.repetitionFailures : view.latest(id)?.repetitionFailures) ?? 0;
+    return n;
+  }
+
+  // The child that salvage_from names: a finished child on this branch, and its transcript in Mina's own folder.
+  function salvageSource(args, ctx) {
+    if (args.salvage_from === undefined) return null;
+    if (args.resume !== undefined) throw new Error('Use salvage_from or resume, not both: salvage_from starts a fresh child, resume continues one. No child was started.');
+    const id = args.salvage_from;
+    const view = branchView(ctx);
+    const source = typeof id === 'string' && view.launches.has(id) ? view.latest(id) : null;
+    if (!source) throw new Error(`salvage_from "${String(id).slice(0, 80)}" names no child on this branch. Use the id from an Agent receipt. No child was started.`);
+    if (source.status === 'running' || source.status === 'starting') throw new Error(`Child ${id} still runs. Stop it or wait for it before salvage_from. No child was started.`);
+    if (args.task_id !== undefined && args.task_id !== source.taskId) throw new Error(`salvage_from continues the same task (${source.taskId}). Omit task_id, or start a new task without salvage_from. No child was started.`);
+    const root = resolve(agentDir, 'mina-subagents');
+    const file = typeof source.transcript === 'string' ? resolve(source.transcript) : '';
+    if (!file.startsWith(root + '/')) throw new Error(`Child ${id} has no transcript in Mina's folder to salvage from. No child was started.`);
+    let messages;
+    try { messages = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } })
+      .filter((e) => e?.type === 'message' && e.message).map((e) => e.message); }
+    catch (error) { throw new Error(`The transcript of child ${id} cannot be read (${error.code ?? error.message}). No child was started.`); }
+    return { source, messages };
+  }
+
   async function launch(args, ctx, onUpdate) {
     if (retired) throw new Error('This delegation runtime is retired.');
     if (transport.refusal) throw new Error(`${transport.refusal} No child was started and no model request was made.`);
@@ -327,6 +359,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
     const required = validateRequired(args);
     const live = [...records.values()].filter((r) => r.status === 'running');
     if (live.length + (ledger.pending ?? 0) >= maxChildren) throw new Error(`${maxChildren} children already run in this instance (the limit; MINA_MAX_SUBAGENTS sets it). Wait for one to finish.`);
+    const salvage = salvageSource(args, ctx);
     let r = args.resume && records.get(args.resume);
     if (args.resume && (!r || r.owner !== owner)) throw new Error('Cannot resume a historical child as live authority. Start a new child.');
     if (r?.status === 'running') throw new Error('Child still runs. Use steer_subagent.');
@@ -337,6 +370,10 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       taskBusy(r.taskId, r.id);
       if (r.turns >= r.maxTurns) throw new Error(`Child ${r.id} has no turns remaining (${r.turns}/${r.maxTurns}). `
         + `Start a new child with task_id: "${r.taskId}" and brief it on the partial work. No model request was made.`);
+      // The context of a task that looped twice is not continued: a fresh child (salvage_from) or the parent does the rest.
+      const looped = r.termination === 'repetition' ? repetitionFailures(ctx, r.taskId, r) : 0;
+      if (looped >= REPETITION_RESUME_LIMIT) throw new Error(`Task ${r.taskId} has ${looped} repetition failures, so Mina refuses a resume of its children. `
+        + `Start a fresh child with salvage_from: "${r.id}" and your direction, or do the remaining work yourself. No model request was made.`);
       checkRequired(required, r.tools, r.type, r.declaredTools);
       if (required) r.requiredTools = required;
       const asked = args.max_turns !== undefined && args.max_turns !== r.maxTurns;
@@ -344,8 +381,9 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       r.maxTurnsNote = asked ? `max_turns ${args.max_turns} was ignored: a resumed child keeps the turn limit of its first launch `
         + `(${r.maxTurns}, ${r.turns} used). For a different limit, start a new child with the same task_id, within the role's ceiling.` : undefined;
     } else {
-      let supersedes = validateTask(args, ctx);
-      const taskId = args.task_id;
+      const taskArgs = salvage ? { ...args, task_id: salvage.source.taskId } : args;
+      let supersedes = validateTask(taskArgs, ctx);
+      const taskId = taskArgs.task_id;
       if (taskId) taskBusy(taskId);
       // Reserve before async definition loading so concurrent starts cannot evade the running-child limit or share a task. Any
       // failure before the child record exists returns the admission (no child, no provider request) and frees the task id.
@@ -363,7 +401,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       if (retired) throw new Error('Delegation runtime retired before launch.');
       // Another task's launch may have committed while the definition loaded (B supersedes A beside A supersedes B). Check the
       // graph again now; nothing below awaits before the record is committed, so the next launch to resume sees this one.
-      supersedes = validateTask(args, ctx);
+      supersedes = validateTask(taskArgs, ctx);
       // The role sets the ceiling; a call can only lower it. A request above it is reduced, and the receipt says so.
       const ceiling = Math.min(200, d.maxTurns);
       const maxTurns = Math.min(ceiling, args.max_turns ?? ceiling);
@@ -405,7 +443,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
           + `(${why}). A call can lower a role's turn limit, never raise it.` : undefined,
         turns: 0, toolUses: 0, compactionCount: 0, tools: tools.map((t) => t.name), transcript: store.getSessionFile(), color: d.color,
         lifetimeUsage: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 }, declaredTools: d.tools, requiredTools: required,
-        taskId: taskId ?? id, supersedes, revision: 0, resultRevision: 0, receipts: emptyReceipts(), anchor: ctx.sessionManager?.getLeafId?.() ?? null,
+        taskId: taskId ?? id, supersedes, salvagedFrom: salvage?.source.id, revision: 0, resultRevision: 0, receipts: emptyReceipts(), anchor: ctx.sessionManager?.getLeafId?.() ?? null,
         cwd: ctx.cwd, commands: emptyCommands(), retry: settings.getRetrySettings(), execution: { ...transport.receipt } };
       const record = r;
       const agent = new Agent({ initialState: { model, thinkingLevel: args.thinking ?? ctx.thinkingLevel ?? 'off', tools,
@@ -417,8 +455,15 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
             throw new Error(`Child turn limit reached (${record.maxTurns}); partial results retained.`);
           }
           record.turns++;
-          return ctx.modelRegistry.streamSimple(m, c, { ...options, timeoutMs: options?.timeoutMs ?? timeoutMs,
-            websocketConnectTimeoutMs: options?.websocketConnectTimeoutMs ?? websocketConnectTimeoutMs });
+          const request = { ...options, timeoutMs: options?.timeoutMs ?? timeoutMs,
+            websocketConnectTimeoutMs: options?.websocketConnectTimeoutMs ?? websocketConnectTimeoutMs };
+          const send = (model, context, opts) => ctx.modelRegistry.streamSimple(model, context, opts);
+          // Each retry and stop for repetition goes into the child's transcript (field data); a stop sets the termination.
+          const onRepetition = (event) => {
+            try { store.appendCustomEntry(REPETITION_ENTRY, { at: new Date().toISOString(), ...event, turn: record.turns }); } catch { /* bookkeeping */ }
+            if (event.action === 'stopped') record.repetitionStop = { block: event.block, unit: event.unit, turn: record.turns, contextTokens: event.contextTokens };
+          };
+          return env.MINA_REPETITION_GUARD === '0' ? send(m, c, request) : guardRepetition(send, m, c, request, onRepetition);
         } });
       r.agent = agent;
       r.session = { get messages() { return agent.state.messages; },
@@ -449,7 +494,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       }
     }
     r.status = 'running'; r.error = undefined; r.stopReason = undefined; r.stopped = false; r.startedAt = Date.now(); r.completedAt = undefined; r.revision++;
-    r.termination = undefined; r.turnLimit = false; r.retries = [];
+    r.termination = undefined; r.turnLimit = false; r.retries = []; r.repetitionStop = undefined; r.repetition = undefined;
     if (r.invocation) r.invocation.runInBackground = args.run_in_background !== false;
     pi.events.emit('subagents:started', { id: r.id });
     ui.attach(ctx);
@@ -473,8 +518,15 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
         || (record.stopReason === 'aborted' ? 'The model request was aborted.' : undefined);
       record.status = record.error ? 'failed' : 'completed';
       record.termination = record.error ? terminationOf(record, last, error) : 'normal';
+      if (record.termination === 'repetition') {
+        record.repetitionFailures = (record.repetitionFailures ?? 0) + 1;
+        const failures = repetitionFailures(ctx, record.taskId, record);
+        record.repetition = { ...record.repetitionStop, failuresInTask: failures };
+        record.error = repetitionError(record.error, { id: record.id, block: record.repetitionStop.block, unit: record.repetitionStop.unit, failures });
+      }
     };
-    r.run = drive(record, () => record.agent.prompt(args.prompt)).then(() => finish(), (error) => finish(error?.message || String(error))).finally(() => {
+    const prompt = salvage && !args.resume ? salvageBrief(salvage.messages, salvage.source, args.prompt) : args.prompt;
+    r.run = drive(record, () => record.agent.prompt(prompt)).then(() => finish(), (error) => finish(error?.message || String(error))).finally(() => {
       record.completedAt = Date.now();
       record.revision++;
       record.resultRevision = record.revision;
@@ -610,7 +662,9 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       + 'For literature or web research use subagent_type "researcher" or pass required_tools (for example ["literature_search","paper_get"]): a launch whose child would lack a required tool fails before any model request. '
       + 'The receipt lists the actual tools, tool receipts (counts by outcome) and a lifecycle status; completed means the child stopped, not that its task or evidence is complete. '
       + 'execution says where the child\'s tools ran (mode sandbox or host) and what confined them (confinement: bubblewrap, seatbelt or none). '
-      + 'outcome.termination is normal or the failure cause (output_limit, transport, provider_error, context_overflow, turn_limit, stopped, aborted, shutdown, exception). '
+      + 'outcome.termination is normal or the failure cause (output_limit, transport, provider_error, context_overflow, turn_limit, stopped, aborted, repetition, shutdown, exception). '
+      + 'A child stopped for repetition (the same word or phrase over and over) reports repetition (block, unit, failuresInTask) and its options in error; '
+      + 'after 2 repetition failures in a task, its children are not resumed. '
       + 'A transport failure is retried twice at most, without replaying tool calls; retries lists them. '
       + 'commands lists the latest bash runs with status and exit_code: exit 0 is not a verified test pass; read the output with get_subagent_result run_id. '
       + 'Brief a child with the objective, the constraints (include the operator\'s standing constraints that apply) and the evidence you want; leave the method to the child unless it is a constraint. The child may disagree with the brief. '
@@ -621,6 +675,9 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
         + 'A resumed child keeps the limit of its first launch.' }, run_in_background: { type: 'boolean' },
       inherit_context: { type: 'boolean' },
       resume: { ...text, description: 'Child id from this runtime and branch. Continue with its existing context, tools, and remaining turns. Use task_id for a new attempt if no turns remain.' },
+      salvage_from: { ...text, description: 'Id of a finished child on this branch. Start a fresh child of the same task: its prompt is Mina\'s brief of that child '
+        + '(its task, completed tool calls with short result excerpts, last report), then your prompt as the direction. The earlier context is not carried over. '
+        + 'Use it after a repetition stop, or whenever a fresh start beats resuming. Not with resume.' },
       isolation: text,
       required_tools: { type: 'array', items: text, maxItems: 32, description: 'Tools the child must have. Checked against its actual tools before launch; never grants a tool.' },
       task_id: { ...text, description: 'Stable task id (1-64 of A-Z a-z 0-9 . _ : -). Defaults to the child id. Reuse for a retry of the same task.' },

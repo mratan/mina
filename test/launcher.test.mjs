@@ -45,7 +45,7 @@ test('full mode loads explicit trusted layers and keeps the research skill' , ()
   const p = plan(['--full', 'hello'], codex);
   assert.equal(p.mode, 'full');
   assert.ok(p.args.includes('--no-extensions') && p.args.includes('--no-approve') && p.args.includes('--no-context-files'));
-  assert.deepEqual(p.args.filter((a, i) => p.args[i - 1] === '-e'), [join(REPO, 'extensions/identity'), join(REPO, 'extensions/sandbox'), join(REPO, 'extensions/host'), join(REPO, 'extensions/codex-usage'), join(REPO, 'extensions/footer'), join(REPO, 'node_modules/pi-claude-subscription'), join(REPO, 'extensions/goal'), join(REPO, 'extensions/compact'), join(REPO, 'extensions/delegates'), join(REPO, 'extensions/handoff'), join(REPO, 'adapters/pi-research-search'), join(REPO, 'extensions/literature'), join(REPO, 'extensions/codemode')]);
+  assert.deepEqual(p.args.filter((a, i) => p.args[i - 1] === '-e'), [join(REPO, 'extensions/identity'), join(REPO, 'extensions/sandbox'), join(REPO, 'extensions/host'), join(REPO, 'extensions/codex-usage'), join(REPO, 'extensions/footer'), join(REPO, 'extensions/repetition-guard'), join(REPO, 'node_modules/pi-claude-subscription'), join(REPO, 'extensions/goal'), join(REPO, 'extensions/compact'), join(REPO, 'extensions/delegates'), join(REPO, 'extensions/handoff'), join(REPO, 'adapters/pi-research-search'), join(REPO, 'extensions/literature'), join(REPO, 'extensions/codemode')]);
   assert.ok(p.args.includes('--skill'));
   assert.equal(p.args.at(-1), 'hello');
 });
@@ -80,7 +80,7 @@ test('sandboxed full mode keeps its own trusted Codex usage layer' , () => {
 test('lean mode keeps /goal and drops the research layers and skills', () => {
   const p = plan(['--lean'], codex);
   assert.ok(p.args.includes('--no-skills') && !p.args.includes('--skill'));
-  assert.deepEqual(p.args.filter((a, i) => p.args[i - 1] === '-e'), [join(REPO, 'extensions/identity'), join(REPO, 'extensions/sandbox'), join(REPO, 'extensions/host'), join(REPO, 'extensions/codex-usage'), join(REPO, 'extensions/footer'), join(REPO, 'node_modules/pi-claude-subscription'), join(REPO, 'extensions/goal'), join(REPO, 'extensions/compact'), join(REPO, 'extensions/delegates'), join(REPO, 'extensions/handoff')]);
+  assert.deepEqual(p.args.filter((a, i) => p.args[i - 1] === '-e'), [join(REPO, 'extensions/identity'), join(REPO, 'extensions/sandbox'), join(REPO, 'extensions/host'), join(REPO, 'extensions/codex-usage'), join(REPO, 'extensions/footer'), join(REPO, 'extensions/repetition-guard'), join(REPO, 'node_modules/pi-claude-subscription'), join(REPO, 'extensions/goal'), join(REPO, 'extensions/compact'), join(REPO, 'extensions/delegates'), join(REPO, 'extensions/handoff')]);
 });
 
 test('Claude through the Agent SDK: pinned claude-sdk layer, full mode, capped default thresholds', () => {

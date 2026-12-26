@@ -179,6 +179,21 @@ The agent records your report with `mina_operator_status`. This record is not an
 
 To continue, type `/goal resume`.
 
+### When a reply repeats itself
+
+Mina stops a reply that repeats a word or short phrase many times in its text or streamed thinking.
+It retries the reply once on the same model, with the same conversation and completed tool results.
+The canceled reply does not enter the conversation or run its tool calls.
+If the retry also repeats, or if the provider does not confirm cancellation, Mina stops the turn.
+In goal mode, use `/goal resume` to continue.
+
+The guard also applies to Mina subagents. A subagent that repeats again fails with `termination: "repetition"`, and its
+parent gets options other than a plain resume ([delegation](delegation.md#repetition-stops)).
+The guard cannot see thinking that the provider does not send.
+Each retry and each stop is a `mina-repetition` entry of the session: what repeated, the model, and the context size.
+The model does not see these entries.
+If you intentionally need highly repetitive output, launch Mina with `MINA_REPETITION_GUARD=0`.
+
 ## Long sessions
 
 You do not have to manage the context. Mina does two things, and it deletes nothing:

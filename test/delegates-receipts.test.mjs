@@ -247,7 +247,7 @@ test('an abandoned branch does not merge into the task view, and a reload reads 
 const UNICODE = 'Résumé 😀 中文 e\u0301 𝔘𝔫𝔦𝔠𝔬𝔡𝔢 — ';
 
 test('a result reads in full by default, as a summary, or in pages that rebuild it exactly', { skip: needsSandbox }, async () => {
-  const report = UNICODE.repeat(40);
+  const report = Array.from({ length: 40 }, (_, i) => `${UNICODE}${i}\n`).join('');
   const f = await fixture([fauxAssistantMessage(report)]);
   try {
     const a = await f.call('Agent', { prompt: 'x', description: 'x', run_in_background: false });

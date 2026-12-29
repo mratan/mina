@@ -265,6 +265,17 @@ The agent can start subagents with the `Agent` tool.
 - By default, the tools of subagents run in sandbox workers, also with `--nosandbox`. They have no host access.
 - A model request of a subagent that fails with a connection error or a timeout is retried at most two times. No tool call runs again.
 
+In the terminal, the `Agents` list above the prompt shows each subagent.
+For each running subagent, the list shows the turns, the tool calls, the tokens, and what the subagent does now.
+Below the prompt, the line `↓ open agents (N)` shows the number of subagents that you can open.
+To see the conversation of a subagent, follow these steps:
+
+1. When the prompt is empty, push `↓`.
+2. Use `↑` and `↓` to select the subagent, then push `Enter`.
+3. To send a message to a running subagent, push `Enter` in the conversation. Type the message and push `Enter`.
+4. To stop a running subagent, push `x` two times in the conversation.
+5. Push `Esc` to close the conversation. Push `Esc` again to go back to the prompt.
+
 Mina records each tool call of a subagent, and the command, status and exit code of each bash run. It also records how the subagent stopped.
 The parent agent reads these records, not only the final report of the subagent. An exit code of 0 is not a verified test pass.
 See [delegation](delegation.md).

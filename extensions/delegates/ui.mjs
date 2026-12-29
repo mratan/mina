@@ -1,9 +1,9 @@
-// Presentation for mina's delegated children. The agent list above the editor, the fleet list below it and the
-// conversation viewer are @tintinweb/pi-subagents' own components (MIT, pinned in package.json); the Agent tool rows
+// Presentation for mina's delegated children. The agent list above the editor, the fleet list below it (folded to a
+// hint line until opened) and the conversation viewer are @tintinweb/pi-subagents' own components (MIT, pinned in package.json); the Agent tool rows
 // follow its renderers. They read children only through the adapter below: live views of mina's records, an activity
 // map fed from each child's events, and a session view whose messages have terminal controls stripped. Nothing here
 // starts, discovers or loads anything; steer and stop go through the runtime's own owner checks.
-import { Container, Text } from '@earendil-works/pi-tui';
+import { Container, Text, truncateToWidth } from '@earendil-works/pi-tui';
 import { stripVTControlCharacters } from 'node:util';
 import { AgentWidget, SPINNER, describeActivity, fgPreservingNestedStyles, formatMs, formatTokens, formatTurns }
   from '@tintinweb/pi-subagents/dist/ui/agent-widget.js';
@@ -59,6 +59,17 @@ export function sessionView(agent) {
   };
 }
 
+// The fleet list below the editor, folded to one hint line until ↓ opens it. The agent list above the editor already
+// shows each child with more detail; the fleet is kept for what only it does: open a child's conversation and steer it.
+// An open list renders as pi-subagents draws it; it stays open under a viewer, which never resets `active`.
+export class CompactFleetList extends FleetList {
+  renderBar(width, theme) {
+    if (this.active) return super.renderBar(width, theme);
+    const count = this.roster().length - 1;
+    return count > 0 ? [truncateToWidth(`  ${theme.fg('dim', `↓ open agents (${count})`)}`, width)] : [];
+  }
+}
+
 export function createDelegateUI({ list, steer, stop }) {
   const activity = new Map();
   const views = new WeakMap();
@@ -86,7 +97,7 @@ export function createDelegateUI({ list, steer, stop }) {
   let ui;
   const notify = (message, level) => { try { ui?.notify(message, level); } catch { /* no UI */ } };
   const widget = new AgentWidget(manager, activity, () => 'all');
-  const fleet = new FleetList(manager, activity);
+  const fleet = new CompactFleetList(manager, activity);
 
   return {
     attach(ctx) {

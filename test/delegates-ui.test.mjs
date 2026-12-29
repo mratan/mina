@@ -65,15 +65,25 @@ test('a background child shows in the agent list, status bar and fleet, and the 
     assert.match(list, /↻1≤100/);
     assert.doesNotMatch(list, /\u001b/);
     assert.equal(f.view.widgets.get('agents').options.placement, 'aboveEditor');
-    assert.match(f.view.render('fleet'), /● main[\s\S]*delegate {2}QEXC baseline/);
+    // The agent list above already shows each child, so the fleet below is one hint line until it is opened.
+    assert.equal(f.view.render('fleet').trim(), '↓ open agents (1)');
+    assert.equal(f.view.widgets.get('fleet').options.placement, 'belowEditor');
 
-    // ↓ at an empty prompt enters the fleet, ↓ selects the child, Enter opens its conversation.
+    // ↓ at an empty prompt opens the full fleet; Esc folds it to the hint again.
+    assert.deepEqual(f.view.key('\u001b[B'), { consume: true });
+    assert.match(f.view.render('fleet'), /↑↓ select · enter view · esc back[\s\S]*● main[\s\S]*○ delegate {2}QEXC baseline/);
+    assert.deepEqual(f.view.key('\u001b'), { consume: true });
+    assert.equal(f.view.render('fleet').trim(), '↓ open agents (1)');
+
+    // ↓ enters the fleet, ↓ selects the child, Enter opens its conversation.
     assert.deepEqual(f.view.key('\u001b[B'), { consume: true });
     f.view.key('\u001b[B');
+    assert.match(f.view.render('fleet'), /○ main[\s\S]*● delegate {2}QEXC baseline/);
     f.view.key('\r');
     await until(() => f.view.overlays.length === 1);
     const viewer = f.view.overlays[0];
     assert.match(viewer.render(100).join('\n'), /Long work\./);
+    assert.match(f.view.render('fleet'), /● delegate {2}QEXC baseline/, 'the fleet stays open under the viewer');
 
     // Enter composes a steer; the runtime queues it on the live child.
     viewer.handleInput('\r');

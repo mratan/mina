@@ -13,7 +13,7 @@
 //                    under --nosandbox), host (only with --nosandbox: no sandbox, your permissions), off (no subagents)
 //   --sandbox-read PATH    another read-only data root (repeatable; also "read" in the configuration)
 //   --sandbox-write PATH   another writable folder (repeatable; also "write" in ~/.config/mina/sandbox.json)
-//   --sandbox-net LEVEL    network for the agent's commands: open (default), packages, offline
+//   --sandbox-net LEVEL    network for the agent's commands and web fetches: open (default), packages, offline
 //   --mina-dry-run   print the Pi command, the model and where it came from, the tuning and the sandbox, then exit
 // Without --model or --provider, mina starts on MINA_MODEL (provider/id) if it is set, else on Pi's own settings default
 // (defaultProvider/defaultModel in ~/.pi/agent/settings.json). There is no built-in default model.

@@ -91,17 +91,26 @@ export function parsePublicHttpUrl(raw, { allowHosts = [] } = {}) {
   return url;
 }
 
+// The network levels under which a fetch may reach any public host. No level is an unsandboxed Mina.
+const OPEN_LEVELS = new Set([undefined, '', 'open']);
+
 /**
  * Policy object for the http client: check(url) is called before every hop (including each redirect target). It
  * resolves the host, refuses if ANY resolved address is non-public, and returns the vetted address to connect to.
+ * `networkLevel` (default: the session's --sandbox-net level, MINA_SANDBOX_NET, read at each check): under any level
+ * other than open, only the allowHosts hosts are reachable, and other hosts are refused before any DNS lookup.
  */
-export function createPublicFetchPolicy({ allowHosts = [], resolve = (h) => dnsLookup(h, { all: true, verbatim: true }) } = {}) {
+export function createPublicFetchPolicy({ allowHosts = [], resolve = (h) => dnsLookup(h, { all: true, verbatim: true }), networkLevel } = {}) {
   return {
     name: 'public-only',
     async check(rawUrl) {
       const url = parsePublicHttpUrl(String(rawUrl), { allowHosts });
       if (hostAllowed(url, allowHosts)) return null;
       const host = normalizeHostname(url.hostname);
+      const level = networkLevel ?? process.env.MINA_SANDBOX_NET;
+      if (!OPEN_LEVELS.has(level)) {
+        throw new Error(`Refusing to fetch ${host}: the network level of this session is ${level}. At this level, web fetches are off. The owner sets the level with --sandbox-net.`);
+      }
       const family = isIP(host);
       const addresses = family ? [{ address: host, family }] : await resolve(host);
       if (!addresses?.length) throw new Error(`Could not resolve host ${host}.`);

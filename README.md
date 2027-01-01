@@ -343,7 +343,7 @@ Coverage reports identify failed sources and searches with no results.
 | `citation_expand` | References and papers that cite a study |
 | `literature_db` | Direct read-only requests to PubMed, bioRxiv, arXiv, Semantic Scholar, or OpenAlex |
 | `supplement_get` | Selected rows, sheets, archive members, or text from linked CSV, TSV, XLSX, ZIP, or PDF supplements |
-| `mina_codemode` | A short script that calls the read-only research tools many times. The script runs in an offline worker of its own, and Mina checks and records each call. Linux only. Without bubblewrap, it refuses. |
+| `mina_codemode` | A short script that calls the read-only file and research tools many times. The script runs in an offline worker of its own, and Mina checks and records each call. Linux only. Without bubblewrap, it refuses. |
 
 Paper passages retain section, version, source, and completeness information.
 The broker tries several open-access sources and labels partial text.
@@ -390,7 +390,9 @@ Command network access has three modes:
 | `--sandbox-net packages` | Package sources only |
 | `--sandbox-net offline` | No network for agent commands |
 
-These flags govern commands, not the separate model and research connections.
+These flags govern commands and the web fetches of the research tools: `web_fetch`, `supplement_get`, and a paper reference that is a URL.
+Under `packages` and `offline`, these web fetches are off.
+The flags do not govern the model connection, the search and literature services, or the research servers.
 Resource limits apply to each instance.
 To change a limit, for example the number of processes and threads, set `limits` in `~/.config/mina/sandbox.json` (see [limits and instances](docs/usage.md#limits-and-instances)).
 If the agent gives no timeout, a command stops after 120 seconds.

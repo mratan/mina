@@ -37,6 +37,29 @@ test('DNS answers are vetted: any non-public address refuses (rebinding defense)
   assert.deepEqual(await policy.check('https://ok.test/x'), { address: '93.184.215.14', family: 4 });
 });
 
+test('under the offline or packages network level only the allowHosts hosts are reachable, refused before any DNS lookup', async () => {
+  let lookups = 0;
+  const resolve = async () => { lookups++; return [{ address: '93.184.216.34', family: 4 }]; };
+  for (const level of ['offline', 'packages']) {
+    await assert.rejects(createPublicFetchPolicy({ resolve, networkLevel: level }).check('https://data-in-a-name.example.org/x'),
+      new RegExp(`network level of this session is ${level}`));
+    assert.equal(await createPublicFetchPolicy({ resolve, networkLevel: level, allowHosts: ['example.org'] }).check('https://example.org/x'), null);
+  }
+  assert.equal(lookups, 0);
+  assert.deepEqual(await createPublicFetchPolicy({ resolve, networkLevel: 'open' }).check('https://example.org/x'), { address: '93.184.216.34', family: 4 });
+  // The default is the level of the session (MINA_SANDBOX_NET), read at each check; no level (--nosandbox) is open.
+  const saved = process.env.MINA_SANDBOX_NET;
+  try {
+    const policy = createPublicFetchPolicy({ resolve });
+    process.env.MINA_SANDBOX_NET = 'offline';
+    await assert.rejects(policy.check('https://example.org/'), /network level of this session is offline/);
+    process.env.MINA_SANDBOX_NET = 'unknown-level';
+    await assert.rejects(policy.check('https://example.org/'), /network level of this session is unknown-level/);
+    delete process.env.MINA_SANDBOX_NET;
+    assert.ok(await policy.check('https://example.org/'));
+  } finally { if (saved === undefined) delete process.env.MINA_SANDBOX_NET; else process.env.MINA_SANDBOX_NET = saved; }
+});
+
 test('explicit allowHosts bypasses the private-address refusal only for the listed host[:port]', async () => {
   const policy = createPublicFetchPolicy({ allowHosts: ['127.0.0.1:9999'], resolve: async () => [] });
   assert.equal(await policy.check('http://127.0.0.1:9999/x'), null);

@@ -45,11 +45,27 @@ Then the model does not see the 60 or more server tools one by one. It writes a 
 Mina itself does not load Pi's `mcp` and `codemode` extensions in the sandbox. In Mina, the agent reaches the servers through the broker tools and `literature_db`.
 For scripts over these tools, Mina has its own tool, `mina_codemode`.
 
-### Scripts over the research tools (`mina_codemode`)
+### Scripts over the read-only tools (`mina_codemode`)
 
-`mina_codemode` runs a JavaScript script that the agent writes. The script can batch independent research calls, chain calls that depend on earlier results, and filter long results. Only the output of the script reaches the model.
+`mina_codemode` runs a JavaScript script that the agent writes. The script can batch independent calls, chain calls that depend on earlier results, and filter long results. Only the output of the script reaches the model.
+Thus one script can do the work of many model turns, for example several searches and reads of the project, or several paper lookups.
 
-The script can call only these tools: `literature_search`, `paper_resolve`, `paper_get`, `citation_expand`, `literature_db`, `research_search`, `web_fetch`, and `supplement_get`. A tool of the list that the session did not load is not available. The script cannot call `bash`, the file tools, `mina_host`, subagents, or MCP servers.
+The script can call only these read-only tools:
+
+- The file tools `read`, `grep`, `find`, and `ls`.
+- The research tools `literature_search`, `paper_resolve`, `paper_get`, `citation_expand`, `literature_db`, `research_search`, `web_fetch`, and `supplement_get`.
+
+A tool of the list that the session did not load is not available. The script cannot call `bash`, `write`, `edit`, `mina_host`, subagents, or MCP servers.
+
+A call of a script has the same access as a direct call of the same tool. In a sandboxed Mina, a file call runs in the sandbox workers. Under `--nosandbox`, a file call of the main session has the access of the Pi process, as a direct call has. A script cannot get more access than the agent has without it.
+
+After the first file call of a script, a call sends a URL only when the URL appears word for word in an earlier result of the same script.
+Thus a script cannot make a new URL from project content and send it out.
+For example, a script can read a `.bib` file and then get the URLs in it.
+A direct call does not have this limit, because the model writes it and you see it.
+
+The result shows each call that leaves the computer, with its URL or query, while the script runs and after it ends.
+It also shows the number of file calls.
 
 The script has two boundaries:
 
@@ -65,7 +81,7 @@ Each `tools.<name>()` call of the script goes to Mina as a message. Mina then do
 
 The research keys stay with the broker in the Mina process. The worker never gets them.
 
-A result that is too large for the model is retained in a file ([retained tool results](retained-tool-results.md)). The script cannot read files, so Mina reads the retained file, checks its size and SHA-256, and gives the full text to the script.
+A result that is too large for the model is retained in a file ([retained tool results](retained-tool-results.md)). The retained file is not in the project, and the virtual machine has no file API. Thus Mina reads the retained file, checks its size and SHA-256, and gives the full text to the script.
 
 Limits:
 
@@ -76,10 +92,10 @@ Limits:
 - 256 MiB of memory for the virtual machine.
 
 `store(key, value)` and `load(key)` keep JSON values from one script to the next. Mina keeps them as `mina-codemode-store` entries in the session.
-The output of a script contains content that the research tools retrieved. Mina marks it as untrusted, as it marks the direct results.
+The output of a script contains content that the tools retrieved: files, search results, papers, and web pages. Mina marks it as untrusted, as it marks the direct results.
 `mina_codemode` loads in `--full` and `--fast` on Linux, with or without `--nosandbox`. The worker of the script is the confinement, not the sandbox of Mina. Each script needs bubblewrap. If bubblewrap is not available, the tool refuses. Mina never runs a script in its own process. On macOS, the tool is not available.
 
-A `researcher` subagent also has `mina_codemode` ([delegation](delegation.md#scripts-in-a-child)).
+The `delegate`, `general-purpose`, and `researcher` subagents also have `mina_codemode` ([delegation](delegation.md#scripts-in-a-child)).
 
 ## The servers
 

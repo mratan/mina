@@ -5,6 +5,7 @@ A Pi extension with two tools:
 - `research_search`: search with an explicit mode. `discover` uses Exa, `literature` uses a local SearXNG with scholarly
   engines, `docs` and `exact` use Brave, and `verify` runs all three.
 - `web_fetch`: reads one public web page as text. It refuses private, loopback and other non-public addresses.
+  Under the Mina network level `packages` or `offline` (`MINA_SANDBOX_NET`), it fetches no page.
 
 Keys: `EXA_API_KEY` and `BRAVE_SEARCH_API_KEY`, from the environment or from key files in `PI_RESEARCH_KEYS_DIR`. A
 backend without a key is reported as skipped. Keyless Exa is off by default; set `MINA_EXA_KEYLESS=1` to use it.

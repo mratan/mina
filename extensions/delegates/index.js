@@ -225,7 +225,7 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
     const turns = front.match(/^max_turns:\s*(\d+)\s*$/m)?.[1];
     return { prompt: body?.replace(/^---\n[\s\S]*?\n---\s*/, '') ?? 'Complete the assigned task. Report actual results and uncertainties.',
       tools: tools ?? (type === 'independent' ? ['read', 'grep', 'find', 'ls'] : type === 'researcher'
-        ? ['read', 'grep', 'find', 'ls', ...RESEARCH, CODEMODE_TOOL_NAME] : ['read', 'write', 'edit', 'bash', ...RESEARCH]),
+        ? ['read', 'grep', 'find', 'ls', ...RESEARCH, CODEMODE_TOOL_NAME] : ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', ...RESEARCH, CODEMODE_TOOL_NAME]),
       maxTurns: Number(turns ?? 100), turnsFromFile: turns !== undefined, color: front.match(/^color:\s*(.+)$/m)?.[1].trim(),
       budget: parseFrontmatter(front, `Role ${type}`) };
   }
@@ -425,8 +425,8 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       const inherit = (t) => (transport.mode !== 'sandbox' ? t
         : { ...t, execute: (id, params, signal, onUpdate, c) => t.execute(id, params, signal, onUpdate, withRetentionEnv(c ?? ctx, transport.workerEnv)) });
       for (const t of ctx.tools ?? []) if (RESEARCH.has(t.name) && d.tools.includes(t.name)) tools.push(inherit(t));
-      // mina_codemode, when the role declares it: scripts over the child's own research tools, each in an offline codemode
-      // worker. Only with sandbox workers (never host mode) and only when the child has a research tool to call. Each nested
+      // mina_codemode, when the role declares it: scripts over the child's own file and research tools, each in an offline codemode
+      // worker. Only with sandbox workers (never host mode) and only when the child has a tool to script. Each nested
       // call is recorded in the child's transcript and counted in its tool receipts under the tool's own name.
       const scriptable = tools.filter((t) => CODEMODE_ALLOWLIST.includes(t.name));
       if (d.tools.includes(CODEMODE_TOOL_NAME) && transport.mode === 'sandbox' && scriptable.length && codemode.available()) {
@@ -690,6 +690,10 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
 
   pi.registerTool({ name: 'Agent', label: 'Agent',
     description: `Run delegate, independent, researcher, or a project/user role. ${told.tool} At most ${maxChildren} concurrent children. `
+      + 'Built-in roles: delegate and general-purpose: read, grep, find, ls, write, edit, bash, the research tools and mina_codemode; '
+      + 'independent: read, grep, find and ls; researcher: read, grep, find, ls, the research tools and mina_codemode. '
+      + 'The research tools are those of this session. mina_codemode (scripts that batch the read-only file and research tools) needs sandbox workers on Linux: '
+      + 'not with host subagents or on macOS. A project or user role gets a tool by listing it in its tools: line. '
       + (slots.providers.length ? `Requests to ${slots.providers.join(', ')} share a fixed number of server sessions with the other sessions on this computer: a child can wait for a free slot before each reply, and its activity says so. ` : '')
       + 'For literature or web research use subagent_type "researcher" or pass required_tools (for example ["literature_search","paper_get"]): a launch whose child would lack a required tool fails before any model request. '
       + 'The receipt lists the actual tools, tool receipts (counts by outcome) and a lifecycle status; completed means the child stopped, not that its task or evidence is complete. '

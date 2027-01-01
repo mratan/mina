@@ -40,7 +40,7 @@ In the sandbox, Mina reads `AGENTS.md` and `CLAUDE.md` through the worker. The a
 Executable configuration of the project (`.pi/` extensions, project skills, prompt templates) does not load.
 Extensions of global Pi packages stay off unless Mina loads them explicitly.
 Pi's built-in `mcp`, `codemode`, `tool-search`, and `llama.cpp` extensions stay off in the sandbox.
-In `--full` and `--fast`, also with `--nosandbox`, Mina's `mina_codemode` runs scripts over the research tools in offline sandbox workers ([research literature](research-literature.md#scripts-over-the-research-tools-mina_codemode)).
+In `--full` and `--fast`, also with `--nosandbox`, Mina's `mina_codemode` runs scripts over the read-only file and research tools in offline sandbox workers ([research literature](research-literature.md#scripts-over-the-read-only-tools-mina_codemode)).
 This tool needs bubblewrap. Without bubblewrap, the tool refuses each script. On macOS, the tool does not load.
 
 ### Other flags, commands, and variables
@@ -249,7 +249,7 @@ The agent can start subagents with the `Agent` tool.
 
 | Type | Tools |
 |---|---|
-| `delegate`, `general-purpose` | Read, write, edit, bash, and the research tools |
+| `delegate`, `general-purpose` | Read, grep, find, ls, write, edit, bash, the research tools, and `mina_codemode` (not with `--subagents host`) |
 | `independent` | Read-only |
 | `researcher` | Read-only, the research tools, and `mina_codemode` (not with `--subagents host`) |
 | Your own type | Defined in `~/.pi/agent/agents/<type>.md` or `.pi/agents/<type>.md` |
@@ -338,10 +338,10 @@ The agent follows the research skill `skills/mina-research` and uses these tools
 | `citation_expand` | Lists the references of a paper and the papers that cite it |
 | `literature_db` | Sends one read-only request to PubMed, bioRxiv, arXiv, Semantic Scholar, or OpenAlex |
 | `supplement_get` | Lists or reads one linked supplement of a paper (CSV, TSV, XLSX, ZIP, or PDF) |
-| `mina_codemode` | Runs a short script that calls the research tools in this table, in an offline sandbox worker (Linux only) |
+| `mina_codemode` | Runs a short script that calls the research tools in this table and the read-only file tools, in an offline sandbox worker (Linux only) |
 
 The research tools load in `--full` and `--fast`.
-A subagent gets the research tools only from the main session. Thus in `--lean`, a `researcher` subagent has only the read-only tools.
+A subagent gets the research tools only from the main session. Thus in `--lean`, a `researcher` subagent has only the read-only file tools and `mina_codemode` over them.
 
 ### The research protocol
 
@@ -442,7 +442,9 @@ Credentials stay hidden also inside folders that you add, for example `~/.ssh`, 
 | `--nosandbox` (or `--no-sandbox`) | Turns off the sandbox and the local limits for Pi and its tools. By default, subagents still run in sandbox workers ([subagents](#subagents)). |
 | `--subagents sandbox\|host\|off` | Selects where the tools of subagents run ([subagents](#subagents)). |
 
-The network modes apply to the agent's commands. They do not apply to the model provider or to the research tools.
+The network modes apply to the agent's commands and to the web fetches of the research tools: `web_fetch`, `supplement_get`, and a paper reference that is a URL.
+Under `packages` and `offline`, these web fetches are off.
+The modes do not apply to the model provider, the search and literature services, or the research servers.
 
 CAUTION: Do not use `--nosandbox` to work around a setup problem. The agent then has the same access as you.
 

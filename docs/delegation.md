@@ -94,15 +94,15 @@ only when the role declares it.
 
 ### Scripts in a child
 
-A `researcher` child also gets `mina_codemode` ([scripts over the research tools](research-literature.md#scripts-over-the-research-tools-mina_codemode)).
+A `delegate`, `general-purpose`, or `researcher` child also gets `mina_codemode` ([scripts over the read-only tools](research-literature.md#scripts-over-the-read-only-tools-mina_codemode)).
 A project or user role gets it when its `tools:` line lists `mina_codemode`. The child gets the tool only in these conditions:
 
 - The child's tools run in sandbox workers. A host child never gets it.
-- The child has at least one research tool. The script can call only the child's own research tools.
+- The child has at least one tool that a script can call: a file tool (`read`, `grep`, `find`, `ls`) or a research tool. The script can call only the child's own tools of this type.
 - bubblewrap is available (Linux). On macOS, a child does not get it.
 
 Each call of a script goes through the steps of a direct call of the child: argument preparation, schema validation, and the
-tool. The child's receipts count each call under the name of its tool, for example `literature_search`, and the script itself
+tool. A file call runs in the child's sandbox workers, as a direct call does. The child's receipts count each call under the name of its tool, for example `read` or `literature_search`, and the script itself
 as one `mina_codemode` call. The child's transcript records each call as a `mina-codemode-call` entry.
 
 A script of a child can make at most 50 tool calls, not 200. Thus one turn cannot do the work of many turns.

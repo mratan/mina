@@ -184,8 +184,8 @@ test('host mode: children run Pi\'s native tools with the operator\'s permission
     assert.equal(readFileSync(join(outside, 'host.txt'), 'utf8'), 'host');
     assert.equal(readFileSync(join(f.cwd, 'home.txt'), 'utf8'), process.env.HOME ?? homedir());
     assert.match(systemPrompt, /directly on this machine with the operator's permissions, without a sandbox/);
-    // The same tool names and receipts as in the sandbox.
-    assert.deepEqual(out.details.tools, ['read', 'write', 'edit', 'bash']);
+    // The same tool names and receipts as in the sandbox; mina_codemode never in host mode.
+    assert.deepEqual(out.details.tools, ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls']);
     assert.deepEqual([out.details.commands.exited_0, out.details.receipts.tools.read.calls, out.details.receipts.errors], [1, 1, 0], JSON.stringify(out.details.receipts));
     // grep, find and ls: the same fixed commands as in the sandbox, through the host bash.
     const search = createTransport({ MINA_SUBAGENTS: 'host' }).tools(outside);

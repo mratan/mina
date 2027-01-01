@@ -206,6 +206,17 @@ test('web_fetch: refuses non-public targets before any request; SearXNG is not r
   assert.equal(http.calls.length, 0);
 });
 
+test('web_fetch follows the network level of the session: offline reaches only fetch.allowHosts, with no request to any other host', async () => {
+  const saved = process.env.MINA_SANDBOX_NET;
+  try {
+    process.env.MINA_SANDBOX_NET = 'offline';
+    const http = fakeHttp([]);
+    const t = createResearchTools({ http, keys: KEYS });
+    await assert.rejects(t.webFetch.execute('id', { url: 'https://example.org/page' }, undefined, undefined, {}), /network level of this session is offline/);
+    assert.equal(http.calls.length, 0);
+  } finally { if (saved === undefined) delete process.env.MINA_SANDBOX_NET; else process.env.MINA_SANDBOX_NET = saved; }
+});
+
 test('web_fetch: HTML to text with markers, JSON pretty-printing, PDF notice, binary refusal, continuation', async () => {
   const page = '<html><head><title>T &amp; T</title><style>x{}</style><script>evil()</script></head><body><h1>Head</h1><p>Hello <b>world</b></p><ul><li>a</li></ul></body></html>';
   const http = {

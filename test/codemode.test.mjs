@@ -64,7 +64,7 @@ test('only loaded tools of the allowlist are given to the script; a call of any 
 
 test('the tool says what a script can call, when it saves turns, and that a file call has the access of a direct call', () => {
   for (const [tool, calls] of [[createCodemodeTool(), 200], [createChildCodemodeTool({ tools: [] }), 50]]) {
-    assert.match(tool.description, /read-only retrieval tools: the file tools \(read, grep, find, ls\) and the research tools/);
+    assert.match(tool.description, /read-only retrieval tools: the file tools \(read, grep, find, ls, code_search\) and the research tools/);
     assert.match(tool.description, /a single lookup is a direct call/);
     assert.match(tool.description, /the same access as a direct call/);
     assert.match(tool.description, new RegExp(`At most ${calls} tool calls per script`));
@@ -419,7 +419,7 @@ test('delegate, general-purpose and researcher get mina_codemode; independent, a
   try {
     for (const type of ['delegate', 'general-purpose']) {
       const out = await f.call('Agent', { prompt: 'x', description: 'x', subagent_type: type, run_in_background: false });
-      assert.deepEqual(out.details.tools, ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls', 'literature_search', 'mina_codemode'], type);
+      assert.deepEqual(out.details.tools, ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls', 'code_search', 'literature_search', 'mina_codemode'], type);
     }
     const independent = await f.call('Agent', { prompt: 'x', description: 'x', subagent_type: 'independent', run_in_background: false });
     assert.deepEqual(independent.details.tools, ['read', 'grep', 'find', 'ls'], 'independent does not declare it');
@@ -483,7 +483,7 @@ test('the Agent tool names the tools of each built-in role and how a role gets m
     delegates({ events: new EventEmitter(), registerTool: (t) => { registered[t.name] = t; }, on: () => {}, appendEntry: () => {}, getSettings: () => ({}) },
       { env: { PI_CODING_AGENT_DIR: f.cwd, MINA_INSTANCE_ID: `${f.cwd}-desc`, MINA_SLOTS_FILE: join(f.cwd, 'slots.json') } });
     const d = registered.Agent.description;
-    assert.match(d, /delegate and general-purpose: read, grep, find, ls, write, edit, bash, the research tools and mina_codemode/);
+    assert.match(d, /delegate and general-purpose: read, grep, find, ls, code_search, write, edit, bash, the research tools and mina_codemode/);
     assert.match(d, /independent: read, grep, find and ls/);
     assert.match(d, /researcher: read, grep, find, ls, the research tools and mina_codemode/);
     assert.match(d, /A project or user role gets a tool by listing it in its tools: line/);

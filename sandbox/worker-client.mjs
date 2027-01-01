@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { constants } from 'node:os';
 import { innerArgs, BWRAP_PATH, EGRESS_BRIDGE, BRIDGE_NODE_FLAGS, sandboxSettingsFromEnv, MACOS, WORKER_NODE, WORKER_FILE, macWorkerRequest,
-  CODEMODE_RUNNER, codemodeWorkerSettings } from './sandbox.mjs';
+  CODEMODE_RUNNER, codemodeWorkerSettings, codeSearchArgs, ASGREP_MOUNT } from './sandbox.mjs';
 import { relaySpawn } from './macos/client.mjs';
 
 // The process that runs one worker: bwrap on Linux; on macOS the relay to the instance's supervisor, which runs the
@@ -35,9 +35,21 @@ const spawnError = (error) => (error?.code === 'EAGAIN' ? taskLimitError(error.m
 export function runWorker(argv, { cwd = process.cwd(), env = process.env, signal, input, timeout = 120,
   onData, egressSocket, network = 'offline' } = {}) {
   const s = { ...sandboxSettingsFromEnv(env, { cwd }), env, network, egressSocket };
+  return collect(() => workerCommand(argv, s), { signal, input, timeout, onData });
+}
+
+// asgrep in a code_search worker (codeSearchArgs): `mounts` is { binary, staging, index, threads }. Linux only.
+export function runCodeSearchWorker(argv, { mounts, signal, timeout = 60 } = {}) {
+  if (MACOS) return Promise.reject(new Error('mina code_search: code_search workers are not available on macOS yet.'));
+  return collect(() => ({ command: BWRAP_PATH, args: [...codeSearchArgs(mounts), '--', ASGREP_MOUNT, ...argv], env: { PATH: '/usr/bin:/bin' } }),
+    { signal, timeout });
+}
+
+// Run one worker process and collect its output (at most 92 MiB), with a deadline and an abort signal.
+function collect(command, { signal, input, timeout, onData }) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const w = workerCommand(argv, s);
+    const w = command();
     const child = spawn(w.command, w.args, { env: w.env, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = [], err = [], size = 0, timedOut = false;
     const kill = () => child.kill('SIGKILL'); // Linux: bwrap's PID namespace; macOS: the call's coalition. Descendants stop too.

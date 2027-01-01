@@ -13,6 +13,7 @@ import { guardRepetition, REPETITION_ENTRY } from '../../lib/repetition-guard.mj
 import { salvageBrief, repetitionError, REPETITION_RESUME_LIMIT } from './salvage.mjs';
 import { createDelegateUI, renderAgentCall, renderAgentResult, renderChildCall, renderChildResult, clean } from './ui.mjs';
 import { createChildCodemodeTool, codemodeWorkersAvailable, CODEMODE_ALLOWLIST, CODEMODE_TOOL_NAME } from '../codemode/tool.mjs';
+import { createCodeSearchTool, codeSearchProblem, CODE_SEARCH_TOOL_NAME } from '../code-search/tool.mjs';
 import { createBudget, inGitWorkTree, parseFrontmatter, resolveBudget, stripBudget } from './budget.mjs';
 import { withRetentionEnv } from '../../lib/retained-tool-results.mjs';
 
@@ -158,7 +159,8 @@ function page(textValue, offset, maxChars) {
 }
 
 export default function minaDelegates(pi, { env = process.env, transport = createTransport(env), slots = sharedSlots(env),
-  codemode = { available: () => codemodeWorkersAvailable(env), create: createChildCodemodeTool } } = {}) {
+  codemode = { available: () => codemodeWorkersAvailable(env), create: createChildCodemodeTool },
+  codeSearch = { available: () => !codeSearchProblem(env), create: createCodeSearchTool } } = {}) {
   const instance = env.MINA_INSTANCE_ID ?? `direct-${process.pid}`;
   const told = describeExecution(transport);
   const { limit: maxChildren, refusal: limitRefusal } = maxSubagents(env);
@@ -225,7 +227,8 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
     const turns = front.match(/^max_turns:\s*(\d+)\s*$/m)?.[1];
     return { prompt: body?.replace(/^---\n[\s\S]*?\n---\s*/, '') ?? 'Complete the assigned task. Report actual results and uncertainties.',
       tools: tools ?? (type === 'independent' ? ['read', 'grep', 'find', 'ls'] : type === 'researcher'
-        ? ['read', 'grep', 'find', 'ls', ...RESEARCH, CODEMODE_TOOL_NAME] : ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', ...RESEARCH, CODEMODE_TOOL_NAME]),
+        ? ['read', 'grep', 'find', 'ls', ...RESEARCH, CODEMODE_TOOL_NAME]
+        : ['read', 'grep', 'find', 'ls', CODE_SEARCH_TOOL_NAME, 'write', 'edit', 'bash', ...RESEARCH, CODEMODE_TOOL_NAME]),
       maxTurns: Number(turns ?? 100), turnsFromFile: turns !== undefined, color: front.match(/^color:\s*(.+)$/m)?.[1].trim(),
       budget: parseFrontmatter(front, `Role ${type}`) };
   }
@@ -420,6 +423,11 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
       if (!model) throw new Error('Requested child model is unavailable. No provider request was made.');
       const defs = transport.tools(ctx.cwd);
       const tools = defs.filter((t) => d.tools.includes(t.name));
+      // code_search, when the role declares it and read: the child's own workers run the snapshot, so it reads what read reads.
+      // Only with sandbox workers, never in host mode.
+      if (d.tools.includes(CODE_SEARCH_TOOL_NAME) && d.tools.includes('read') && transport.mode === 'sandbox' && codeSearch.available()) {
+        tools.push(codeSearch.create({ cwd: ctx.cwd, env: transport.workerEnv }));
+      }
       // Existing research transports remain intact. Only these read-oriented tools can be inherited. In sandbox workers, an
       // oversized result is retained in the workers' output store (an unsandboxed Pi's own store is out of their sight).
       const inherit = (t) => (transport.mode !== 'sandbox' ? t
@@ -690,9 +698,9 @@ export default function minaDelegates(pi, { env = process.env, transport = creat
 
   pi.registerTool({ name: 'Agent', label: 'Agent',
     description: `Run delegate, independent, researcher, or a project/user role. ${told.tool} At most ${maxChildren} concurrent children. `
-      + 'Built-in roles: delegate and general-purpose: read, grep, find, ls, write, edit, bash, the research tools and mina_codemode; '
+      + 'Built-in roles: delegate and general-purpose: read, grep, find, ls, code_search, write, edit, bash, the research tools and mina_codemode; '
       + 'independent: read, grep, find and ls; researcher: read, grep, find, ls, the research tools and mina_codemode. '
-      + 'The research tools are those of this session. mina_codemode (scripts that batch the read-only file and research tools) needs sandbox workers on Linux: '
+      + 'The research tools are those of this session. code_search and mina_codemode (scripts that batch the read-only file and research tools) need sandbox workers on Linux: '
       + 'not with host subagents or on macOS. A project or user role gets a tool by listing it in its tools: line. '
       + (slots.providers.length ? `Requests to ${slots.providers.join(', ')} share a fixed number of server sessions with the other sessions on this computer: a child can wait for a free slot before each reply, and its activity says so. ` : '')
       + 'For literature or web research use subagent_type "researcher" or pass required_tools (for example ["literature_search","paper_get"]): a launch whose child would lack a required tool fails before any model request. '

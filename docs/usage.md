@@ -34,7 +34,7 @@ Mina has three modes. The tuning file of the model gives the default mode. A fla
 |---|---|---|
 | `--full` | All Mina layers, your own Pi skills, and the top-level `AGENTS.md` and `CLAUDE.md` of the project | Cloud models |
 | `--fast` | All Mina layers, without your own skills and without `AGENTS.md` or `CLAUDE.md` | Local models: a smaller first prompt |
-| `--lean` | Pi's basic tools, goals, compaction, handoff, and subagents. No research tools and no `mina_codemode`. | The smallest prompt |
+| `--lean` | Pi's basic tools, goals, compaction, handoff, and subagents. No research tools, no `mina_codemode`, and no `code_search`. | The smallest prompt |
 
 In the sandbox, Mina reads `AGENTS.md` and `CLAUDE.md` through the worker. The agent must read files that these files refer to.
 Executable configuration of the project (`.pi/` extensions, project skills, prompt templates) does not load.
@@ -42,6 +42,7 @@ Extensions of global Pi packages stay off unless Mina loads them explicitly.
 Pi's built-in `mcp`, `codemode`, `tool-search`, and `llama.cpp` extensions stay off in the sandbox.
 In `--full` and `--fast`, also with `--nosandbox`, Mina's `mina_codemode` runs scripts over the read-only file and research tools in offline sandbox workers ([research literature](research-literature.md#scripts-over-the-read-only-tools-mina_codemode)).
 This tool needs bubblewrap. Without bubblewrap, the tool refuses each script. On macOS, the tool does not load.
+`code_search` loads in the same modes, with the same conditions ([code search](#code-search)).
 
 ### Other flags, commands, and variables
 
@@ -249,7 +250,7 @@ The agent can start subagents with the `Agent` tool.
 
 | Type | Tools |
 |---|---|
-| `delegate`, `general-purpose` | Read, grep, find, ls, write, edit, bash, the research tools, and `mina_codemode` (not with `--subagents host`) |
+| `delegate`, `general-purpose` | Read, grep, find, ls, write, edit, bash, the research tools, `code_search`, and `mina_codemode` (the last two not with `--subagents host`) |
 | `independent` | Read-only |
 | `researcher` | Read-only, the research tools, and `mina_codemode` (not with `--subagents host`) |
 | Your own type | Defined in `~/.pi/agent/agents/<type>.md` or `.pi/agents/<type>.md` |
@@ -322,6 +323,54 @@ conversation, and so is each main session. To keep the number of conversations a
 - Set `MINA_SLOTS_FILE` to use another file.
 
 See [delegation](delegation.md#session-ids-and-shared-endpoint-slots).
+
+## Code search
+
+In `--full` and `--fast`, the agent has `code_search`. It searches the code files of the project through an index.
+
+| Mode | What it finds |
+|---|---|
+| `literal` | Exact text. This is the default. |
+| `regex` | A regular expression |
+| `pattern` | An ast-grep pattern, for example `fetch($URL)` |
+| `defs` | The definition of a symbol |
+| `callers` | The calls of a symbol |
+| `imports` | The imports of a module |
+| `semantic` | Code by meaning |
+
+The index holds only code files of up to 256 KB, for example `.js`, `.py`, `.rs`, and `.c` files.
+These files are not in the index:
+
+- Data, configuration, documents, and notebooks, for example `.csv`, `.json`, `.yaml`, `.md`, and `.ipynb` files.
+- `.env` files and key files.
+- The folders `.git`, `.pi`, `.mina`, `node_modules`, and Python environments.
+- The declared data folders in the project, and the hidden paths.
+- Symbolic links, and the files that a `.gitignore` file excludes.
+
+To search other files, the agent uses `grep`.
+
+Mina makes the index in three steps:
+
+1. The file worker of the session reads the project with the read rules of the session. Thus `code_search` reads only what `read` can read.
+2. Mina writes the code files to a private folder, `~/.cache/mina/code-search/<host>-<process>-<random>/`. Only your user can open it (mode 0700). No sandbox worker can reach it.
+3. asgrep builds the index in a worker of its own. This worker is offline. It sees only the copy of the code files, the index, and a copy of the asgrep program.
+
+The asgrep worker does not see the project, your home folder, or the environment of the session.
+Before each search, Mina updates the copy and the index with the changes in the project.
+When a file is removed, Mina deletes the index and builds it again. Thus no removed content stays in the index.
+
+The first search builds the index without embeddings. For 4 MB of code, this takes about 3 seconds.
+Then asgrep computes the embeddings for `semantic` in the background, for at most 120 seconds.
+Until the embeddings are ready, a `semantic` search says so.
+If the build exceeds the limit, `semantic` is unavailable for the session. The other modes continue to work.
+
+Mina deletes the private folder when the session stops.
+If a session stops abnormally, the next start of Mina in `--full` or `--fast` on this computer deletes its folder.
+
+`code_search` needs bubblewrap and the pinned asgrep program, npm `@ast-sgrep/linux-x64-gnu` or `@ast-sgrep/linux-arm64-gnu` 2.7.0.
+Mina runs a copy of the program only if its SHA-256 is the pinned value.
+Without bubblewrap or asgrep, the tool refuses each search. On macOS, the tool does not load.
+The `delegate` and `general-purpose` subagents also have `code_search` ([delegation](delegation.md#code-search-in-a-child)).
 
 ## Research
 
@@ -671,6 +720,7 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 | `~/.config/mina/models/` | Your own tuning files ([models](models.md#tuning-files)) |
 | `~/.claude/`, `~/.claude.json` | The default Claude Code login, for `claude-sdk` models |
 | `~/.cache/mina/metrics.jsonl` | Local measurements of compactions, handoffs, and sessions |
+| `~/.cache/mina/code-search/` | The private copies of the code files and the indexes of `code_search`. Mina deletes each at the end of its session. |
 | `~/.cache/mina/literature/`, `~/.cache/mina/mcp/` | The literature cache, and the homes and connection logs of the literature servers |
 | `~/.local/state/mina/hostd/` | The state and audit log of the host broker |
 

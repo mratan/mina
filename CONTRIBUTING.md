@@ -27,6 +27,7 @@ Mina is Pi with layers on top. Each change must keep this rule:
 | `extensions/literature/` | The literature tools and `supplement_get`. |
 | `extensions/sandbox/` | The sandboxed `read`, `write`, `edit`, and `bash` tools, their renderers, and `mina_sandbox_request`. |
 | `extensions/codemode/` | `mina_codemode`: the allowlist of read-only file and research tools, the checks of the worker messages, the dispatch and the call records. The script runs in `sandbox/codemode-runner.mjs`, in an offline worker. |
+| `extensions/code-search/` | `code_search`: the file policy, the private copy and index (`service.mjs`), and the tool. The file worker makes the copy (`snapshot` in `sandbox/worker.mjs`). asgrep runs in an offline worker (`codeSearchArgs` in `sandbox/sandbox.mjs`). |
 | `extensions/delegates/` | The `Agent` tool, child records and receipts, and the subagent display. `execution.mjs` selects where child tools run (sandbox workers or host). `budget.mjs` adds the turn status line and the nudges. `salvage.mjs` writes the brief of `salvage_from`. |
 | `extensions/host/` | The `mina_host` client of the host broker. |
 | `extensions/repetition-guard/`, `lib/repetition-guard.mjs` | Detect repeated words or phrases in a model stream and retry the reply once. |

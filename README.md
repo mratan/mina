@@ -343,6 +343,7 @@ Coverage reports identify failed sources and searches with no results.
 | `citation_expand` | References and papers that cite a study |
 | `literature_db` | Direct read-only requests to PubMed, bioRxiv, arXiv, Semantic Scholar, or OpenAlex |
 | `supplement_get` | Selected rows, sheets, archive members, or text from linked CSV, TSV, XLSX, ZIP, or PDF supplements |
+| `code_search` | Searches the code files of the project through an index: text, patterns, definitions, callers, imports, and meaning. asgrep runs in an offline worker of its own. Linux only. |
 | `mina_codemode` | A short script that calls the read-only file and research tools many times. The script runs in an offline worker of its own, and Mina checks and records each call. Linux only. Without bubblewrap, it refuses. |
 
 Paper passages retain section, version, source, and completeness information.
@@ -409,7 +410,7 @@ The sandbox has important limits:
 
 - The agent can change or delete files in the project and other writable folders.
 - Project data can leave through model requests, research tools, and permitted public web requests.
-- Host workloads and `--nosandbox` sessions have separate, broader access. Under `--nosandbox`, only two things stay in sandbox workers: the tool calls of subagents, and the scripts of `mina_codemode` (Linux).
+- Host workloads and `--nosandbox` sessions have separate, broader access. Under `--nosandbox`, only three things stay in sandbox workers: the tool calls of subagents, the scripts of `mina_codemode`, and the searches of `code_search` (Linux).
 
 See [the sandbox boundary](docs/sandbox.md) for the threat model and [sandbox usage](docs/usage.md#the-sandbox) for controls.
 
@@ -502,6 +503,7 @@ Mina combines these projects with its own goal checks, handoffs, literature brok
 | [pi-web-search](https://github.com/ByteTrue/pi-package-mono/tree/main/packages/pi-web-search) and [rpiv-web-tools](https://github.com/juicesharp/rpiv-mono) | The basis of Mina's web-search adapter and page extraction |
 | [PubMed MCP](https://github.com/cyanheads/pubmed-mcp-server), [arXiv MCP](https://github.com/cyanheads/arxiv-mcp-server), and [bioRxiv MCP](https://github.com/cyanheads/biorxiv-mcp-server) | Local adapters for scholarly databases and open-access text |
 | [Semantic Scholar MCP](https://github.com/hy20191108/semantic-scholar-mcp) | Semantic Scholar search, citation links, and paper metadata |
+| [asgrep](https://github.com/AdityaVG13/ast-sgrep) (ast-sgrep, MIT) | The code index and search of `code_search` |
 | [SearXNG](https://docs.searxng.org/) and [Podman](https://podman.io) | Local meta-search service and its container runtime |
 | [bubblewrap](https://github.com/containers/bubblewrap) and systemd | Linux isolation and resource limits |
 | macOS Seatbelt and launchd | macOS isolation and process control |

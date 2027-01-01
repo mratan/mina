@@ -698,10 +698,8 @@ export function codemodeWorkerSettings() {
     env: { PATH: '/usr/bin:/bin' }, runtimeMounts: codemodeMounts() };
 }
 
-export function innerArgs({ cwd, project = cwd, writable = [project], readable = [], hidden = [], exposed = [], readOnly = [],
-  excluded = [], network = 'offline', egressSocket = null, env = process.env, protectedChecksSnapshot = null, projectionMounts = [],
-  runtimeMounts = [] }) {
-  const { writes, reads, hidden: targets, pins } = workerRoots({ cwd, project, writable, readable, hidden, exposed, readOnly, excluded, network, egress: egressSocket, env });
+// The namespaces and the read-only system software of every Linux worker.
+function systemArgs() {
   const a = ['--unshare-user', '--disable-userns', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-net',
     '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--hostname', 'mina-worker',
     '--ro-bind', '/usr', '/usr'];
@@ -718,7 +716,28 @@ export function innerArgs({ cwd, project = cwd, writable = [project], readable =
     '/etc/ssl/certs', '/etc/ca-certificates/extracted', '/etc/pki/tls/certs']) {
     if (existsSync(p)) a.push('--ro-bind', p, p);
   }
-  a.push('--dev', '/dev', '--proc', '/proc', '--size', String(1024 ** 3), '--tmpfs', '/tmp', '--tmpfs', '/run', '--tmpfs', '/home/mina',
+  a.push('--dev', '/dev', '--proc', '/proc', '--size', String(1024 ** 3), '--tmpfs', '/tmp', '--tmpfs', '/run');
+  return a;
+}
+
+// A code_search worker (extensions/code-search): offline, with no project, home, read grant or environment of the session.
+// It mounts the pinned asgrep copy, the private staging copy of the project's code files (read-only) and the private index.
+export const ASGREP_MOUNT = '/run/mina-asgrep';
+export const STAGING_MOUNT = '/run/mina-code';
+export const INDEX_MOUNT = '/run/mina-code-index';
+export function codeSearchArgs({ binary, staging, index, threads = 4 }) {
+  const env = { PATH: '/usr/bin:/bin', HOME: '/tmp', TMPDIR: '/tmp', XDG_CACHE_HOME: '/tmp/.cache', LANG: 'C.UTF-8', NO_COLOR: '1',
+    ASGREP_INDEX_PATH: `${INDEX_MOUNT}/idx`, ASGREP_NO_AUTO_INDEX: '1', ASGREP_INDEX_THREADS: String(threads), ASGREP_WALK_THREADS: '2' };
+  return [...systemArgs(), '--ro-bind', binary, ASGREP_MOUNT, '--ro-bind', staging, STAGING_MOUNT, '--bind', index, INDEX_MOUNT,
+    '--clearenv', ...Object.entries(env).flatMap(([k, v]) => ['--setenv', k, v]), '--remount-ro', '/', '--chdir', STAGING_MOUNT];
+}
+
+export function innerArgs({ cwd, project = cwd, writable = [project], readable = [], hidden = [], exposed = [], readOnly = [],
+  excluded = [], network = 'offline', egressSocket = null, env = process.env, protectedChecksSnapshot = null, projectionMounts = [],
+  runtimeMounts = [] }) {
+  const { writes, reads, hidden: targets, pins } = workerRoots({ cwd, project, writable, readable, hidden, exposed, readOnly, excluded, network, egress: egressSocket, env });
+  const a = systemArgs();
+  a.push('--tmpfs', '/home/mina',
     '--ro-bind', process.execPath, '/run/mina-node', '--ro-bind', join(REPO, 'sandbox/worker.mjs'), '/run/mina-file-worker.mjs', ...runtimeMounts);
   // Parents before children, read-only overrides last. Distinct bind mounts prevent
   // link(2) from importing an inode from a read-only data root into a write root.

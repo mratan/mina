@@ -45,7 +45,7 @@ test('full mode loads explicit trusted layers and keeps the research skill' , ()
   const p = plan(['--full', 'hello'], codex);
   assert.equal(p.mode, 'full');
   assert.ok(p.args.includes('--no-extensions') && p.args.includes('--no-approve') && p.args.includes('--no-context-files'));
-  assert.deepEqual(p.args.filter((a, i) => p.args[i - 1] === '-e'), [join(REPO, 'extensions/identity'), join(REPO, 'extensions/sandbox'), join(REPO, 'extensions/host'), join(REPO, 'extensions/codex-usage'), join(REPO, 'extensions/footer'), join(REPO, 'extensions/repetition-guard'), join(REPO, 'extensions/slots'), join(REPO, 'node_modules/pi-claude-subscription'), join(REPO, 'extensions/goal'), join(REPO, 'extensions/compact'), join(REPO, 'extensions/delegates'), join(REPO, 'extensions/handoff'), join(REPO, 'adapters/pi-research-search'), join(REPO, 'extensions/literature'), join(REPO, 'extensions/codemode')]);
+  assert.deepEqual(p.args.filter((a, i) => p.args[i - 1] === '-e'), [join(REPO, 'extensions/identity'), join(REPO, 'extensions/sandbox'), join(REPO, 'extensions/host'), join(REPO, 'extensions/codex-usage'), join(REPO, 'extensions/footer'), join(REPO, 'extensions/repetition-guard'), join(REPO, 'extensions/slots'), join(REPO, 'node_modules/pi-claude-subscription'), join(REPO, 'extensions/goal'), join(REPO, 'extensions/compact'), join(REPO, 'extensions/delegates'), join(REPO, 'extensions/handoff'), join(REPO, 'adapters/pi-research-search'), join(REPO, 'extensions/literature'), join(REPO, 'extensions/codemode'), join(REPO, 'extensions/code-search')]);
   assert.ok(p.args.includes('--skill'));
   assert.equal(p.args.at(-1), 'hello');
 });

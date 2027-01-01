@@ -67,7 +67,9 @@ export function layers(mode, skip = new Set(), { sandboxed = false, delegates = 
   const research = [...(skip.has('research-search') ? [] : [join(REPO, 'adapters/pi-research-search')]),
     ...(skip.has('literature') ? [] : [join(REPO, 'extensions/literature')]),
     // mina_codemode: scripts over the research tools, each in an offline worker of its own (also under --nosandbox).
-    join(REPO, 'extensions/codemode')];
+    join(REPO, 'extensions/codemode'),
+    // code_search: an index search of the project's code files, in offline workers of its own (also under --nosandbox).
+    join(REPO, 'extensions/code-search')];
   const skills = [join(REPO, 'skills/mina-research')];
   if (mode === 'lean') return { extensions: [...base, ...goal, ...compact, ...handoff], skills: [] };
   return { extensions: [...base, ...goal, ...compact, ...handoff, ...research], skills };

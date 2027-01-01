@@ -120,6 +120,7 @@ Seatbelt has no mount, PID, or network namespaces. Where macOS cannot give the L
 - **Apple's developer tools.** `/usr/bin/git`, `python3`, `make`, and `clang` are xcrun shims that write a cache that a worker must not change. Thus, the real tools of the active developer folder come first in `PATH`, and `SDKROOT` is set. The developer folder's system git configuration (`credential.helper=osxkeychain`) is not read, as a Linux worker reads no `/etc/gitconfig`.
 - **`ps`, `pgrep`, and `pkill`** are Mina's own small programs (`sandbox/macos/mina-ps.c`). They support the common options. `/bin/ps` and `top` cannot run in a Seatbelt sandbox.
 - **No `mina_codemode`.** Its script worker needs bubblewrap. On macOS the tool does not load, also for researcher subagents. The agent calls the file and research tools directly.
+- **No `code_search`.** Its workers need bubblewrap. On macOS the tool does not load. The agent uses `grep`.
 - **A call costs more.** Each call is a launchd job: about 75 ms for a short command, compared with a few milliseconds for bwrap.
 
 ## Privacy permissions

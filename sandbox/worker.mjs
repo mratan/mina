@@ -61,8 +61,42 @@ async function execute({ action, args = {} }) {
       if (typeof args.target !== 'string' || args.target.includes('\u0000')) throw new Error('invalid rename target');
       await rename(args.path, args.target); return {};
     case 'remove': await rm(args.path, args.options ?? {}); return {};
+    case 'snapshot': return snapshot(args);
     default: throw new Error(`unsupported file action: ${action}`);
   }
+}
+
+// code_search (extensions/code-search): the files under args.path that the controller's policy keeps. Every reply lists all
+// of them, with content only for a file whose "size:mtimeMs" is not in args.known, and at most args.maxBytes of content
+// (at least one file). It never follows a symlink. Too many files refuse the snapshot.
+async function snapshot({ path: root, extensions, skipNames, skipDirs, maxFileBytes, maxFiles, maxBytes, known = {} }) {
+  const exts = new Set(extensions), names = new Set(skipNames), dirs = new Set(skipDirs);
+  const files = []; let skippedLarge = 0, bytes = 0, complete = true;
+  const keep = (name) => name === '.gitignore' || (!name.startsWith('.env') && !/\.min\.[cm]?js$/.test(name)
+    && exts.has(name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : ''));
+  const visit = async (dir, rel) => {
+    for (const e of (await readdir(dir, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { if (!names.has(e.name) && !dirs.has(r)) await visit(join(dir, e.name), r); continue; }
+      if (!e.isFile() || !keep(e.name)) continue;
+      let f;
+      try { f = await open(join(dir, e.name), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW); } catch { continue; }
+      try {
+        const s = await f.stat();
+        if (!s.isFile()) continue;
+        if (s.size > maxFileBytes) { skippedLarge++; continue; }
+        if (files.length >= maxFiles) throw new Error(`The project has more than ${maxFiles} code files.`);
+        const entry = { path: r, size: s.size, mtimeMs: s.mtimeMs };
+        if (known[r] !== `${s.size}:${s.mtimeMs}` && complete) {
+          if (bytes && bytes + s.size > maxBytes) complete = false;
+          else { const data = await f.readFile(); bytes += data.length; entry.data = data.toString('base64'); }
+        }
+        files.push(entry);
+      } finally { await f.close(); }
+    }
+  };
+  await visit(root, '');
+  return { files, complete, skippedLarge };
 }
 
 try {

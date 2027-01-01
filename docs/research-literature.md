@@ -52,7 +52,7 @@ Thus one script can do the work of many model turns, for example several searche
 
 The script can call only these read-only tools:
 
-- The file tools `read`, `grep`, `find`, and `ls`.
+- The file tools `read`, `grep`, `find`, `ls`, and `code_search`.
 - The research tools `literature_search`, `paper_resolve`, `paper_get`, `citation_expand`, `literature_db`, `research_search`, `web_fetch`, and `supplement_get`.
 
 A tool of the list that the session did not load is not available. The script cannot call `bash`, `write`, `edit`, `mina_host`, subagents, or MCP servers.

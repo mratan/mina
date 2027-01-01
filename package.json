@@ -23,6 +23,10 @@
     "pi-hot-compact": "0.3.0",
     "pi-claude-subscription": "file:vendor/pi-claude-subscription-0.2.4-mina.6.tgz"
   },
+  "optionalDependencies": {
+    "@ast-sgrep/linux-arm64-gnu": "2.7.0",
+    "@ast-sgrep/linux-x64-gnu": "2.7.0"
+  },
   "scripts": {
     "test": "node --test --test-concurrency=1 'test/**/*.test.mjs' 'adapters/pi-research-search/test/**/*.test.mjs' 'literature/test/**/*.test.mjs'",
     "test:mina": "node --test 'test/**/*.test.mjs'",

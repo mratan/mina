@@ -92,13 +92,20 @@ Launch and finished receipts carry `tools` (actual) and `requiredTools`.
 `supplement_get` joins the research tools a child may inherit. Only the parent's registered tool of that name is passed on, and
 only when the role declares it.
 
+### Code search in a child
+
+A `delegate` or `general-purpose` child also gets `code_search` ([code search](usage.md#code-search)).
+A project or user role gets it when its `tools:` line lists `code_search` and `read`.
+The child's tools must run in sandbox workers. A host child never gets it.
+The child's own file worker reads the code files. Thus the child finds only what it can read.
+
 ### Scripts in a child
 
 A `delegate`, `general-purpose`, or `researcher` child also gets `mina_codemode` ([scripts over the read-only tools](research-literature.md#scripts-over-the-read-only-tools-mina_codemode)).
 A project or user role gets it when its `tools:` line lists `mina_codemode`. The child gets the tool only in these conditions:
 
 - The child's tools run in sandbox workers. A host child never gets it.
-- The child has at least one tool that a script can call: a file tool (`read`, `grep`, `find`, `ls`) or a research tool. The script can call only the child's own tools of this type.
+- The child has at least one tool that a script can call: a file tool (`read`, `grep`, `find`, `ls`, `code_search`) or a research tool. The script can call only the child's own tools of this type.
 - bubblewrap is available (Linux). On macOS, a child does not get it.
 
 Each call of a script goes through the steps of a direct call of the child: argument preparation, schema validation, and the

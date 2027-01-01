@@ -24,12 +24,12 @@ export const CODEMODE_TOOL_NAME = 'mina_codemode';
 // subagent or generic MCP tool. A tool on the list that this session did not load is not callable.
 // The read-only retrieval tools: the file tools (in a sandboxed Mina and for sandboxed children, they run in the sandbox
 // workers) and the research tools. A call goes to the same tool as a direct call, with the same checks and access.
-export const CODEMODE_ALLOWLIST = Object.freeze(['read', 'grep', 'find', 'ls', 'literature_search', 'paper_resolve', 'paper_get', 'citation_expand',
+export const CODEMODE_ALLOWLIST = Object.freeze(['read', 'grep', 'find', 'ls', 'code_search', 'literature_search', 'paper_resolve', 'paper_get', 'citation_expand',
   'literature_db', 'research_search', 'web_fetch', 'supplement_get']);
 // The file tools: their results carry project content. After the first of them in a script, a URL in the arguments of a
 // later call must appear word for word in an earlier result of the script (urlsOf). So a script cannot build a new URL
 // from file content and send it out; a direct call, which the model writes and the user sees, still can.
-export const FILE_TOOLS = Object.freeze(new Set(['read', 'grep', 'find', 'ls']));
+export const FILE_TOOLS = Object.freeze(new Set(['read', 'grep', 'find', 'ls', 'code_search']));
 export const STORE_ENTRY_TYPE = 'mina-codemode-store';
 export const CALL_ENTRY_TYPE = 'mina-codemode-call';
 export const CODEMODE_LIMITS = Object.freeze({
@@ -45,7 +45,7 @@ export const CODEMODE_PARAMETERS = {
   properties: { code: { type: 'string', description: 'Raw JavaScript source: the body of an async function.' } },
 };
 
-const description = (allowlist, L = CODEMODE_LIMITS) => 'Run a JavaScript script that calls read-only retrieval tools: the file tools (read, grep, find, ls) '
+const description = (allowlist, L = CODEMODE_LIMITS) => 'Run a JavaScript script that calls read-only retrieval tools: the file tools (read, grep, find, ls, code_search) '
   + 'and the research tools. Use it when independent calls, calls that depend on earlier results, or long results to filter would '
   + 'otherwise take several turns; a single lookup is a direct call. Only what the script prints reaches you. The script is the body of an async function '
   + '(top-level await and return work) in a QuickJS VM inside an offline sandbox worker: no filesystem, network, timers, '

@@ -719,16 +719,28 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 | `$PI_RESEARCH_KEYS_DIR`, `<mina>/keys/`, or `~/.config/mina/keys/` | Research keys ([keys and services](#keys-and-services)) |
 | `~/.config/mina/models/` | Your own tuning files ([models](models.md#tuning-files)) |
 | `~/.claude/`, `~/.claude.json` | The default Claude Code login, for `claude-sdk` models |
+| `~/.pi/agent/sessions/`, `~/.pi/agent/mina-subagents/` | The transcripts of the sessions and of the subagents, word for word. Pi writes its crash log `pi-tui-crash.log` to `~/.pi/agent/`. |
 | `~/.cache/mina/metrics.jsonl` | Local measurements of compactions, handoffs, and sessions |
 | `~/.cache/mina/code-search/` | The private copies of the code files and the indexes of `code_search`. Mina deletes each at the end of its session. |
 | `~/.cache/mina/literature/`, `~/.cache/mina/mcp/` | The literature cache, and the homes and connection logs of the literature servers |
 | `~/.local/state/mina/hostd/` | The state and audit log of the host broker |
+| `~/.local/state/mina/instances/` | The receipts of the Mina instances, and the home folders of their workers |
 | `<project>/.mina/` | The working files of Mina in a project: the plan, briefs, check scripts, the host report, and the copy of the operator ledger |
 
 The copy of the operator ledger (`.mina/operator-ledger.md`) holds your messages word for word. It has mode 0600.
 The `.mina/` folder ignores itself for git. When Mina makes the folder or writes to it, Mina writes `.mina/.gitignore` with `*`.
 If `.mina/.gitignore` exists, Mina does not change it. To keep new files of `.mina/` in git, edit that file.
 Git keeps the files in `.mina/` that it tracked before.
+
+At each launch, Mina gives mode 0700 to `~/.pi/agent/`, `~/.cache/mina/`, `~/.local/state/mina/`, and `~/.local/share/mina/`.
+Thus other users cannot read the transcripts and the caches in these folders.
+Mina does not delete transcripts. To delete the transcripts that are older than 90 days, use this command:
+
+```bash
+find ~/.pi/agent/sessions ~/.pi/agent/mina-subagents -name '*.jsonl' -mtime +90 -delete
+```
+
+A session that you delete this way cannot continue with `--resume`.
 
 ## Problems
 

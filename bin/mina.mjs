@@ -28,7 +28,7 @@
 //   Exit status: 0 done, 1 refused or failed, 2 usage error. The agent's sandbox cannot write the policy file.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { hotCompactConfig } from '../extensions/handoff/policy.mjs';
 import { findMostRecentSession } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js';
 import * as sandbox from '../sandbox/sandbox.mjs';
@@ -97,6 +97,22 @@ export function projectSettings(cwd) {
 
 const readJson = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
 const agentDir = (env) => env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), '.pi', 'agent');
+
+// The folders that hold transcripts (Pi's sessions, the subagent transcripts, the crash log) and Mina's caches and state.
+// Pi and its tools write their files with the umask (usually 0644). A folder with mode 0700 keeps them from other users.
+// Mina does not set the umask: the agent's commands would then make files in a shared project that others cannot read.
+export const privateStores = (env, home = homedir()) => [env.PI_CODING_AGENT_DIR?.trim() || join(home, '.pi', 'agent'),
+  join(env.XDG_CACHE_HOME || join(home, '.cache'), 'mina'), join(env.XDG_STATE_HOME || join(home, '.local', 'state'), 'mina'),
+  join(env.XDG_DATA_HOME || join(home, '.local', 'share'), 'mina')];
+export function protectStores(paths) {
+  for (const p of paths) {
+    try {
+      mkdirSync(p, { recursive: true, mode: 0o700 });
+      const real = realpathSync(p), st = statSync(real);
+      if (st.isDirectory() && st.uid === process.getuid() && st.mode & 0o077) chmodSync(real, 0o700);
+    } catch { /* not the owner's folder, or not writable: leave it */ }
+  }
+}
 
 // The model this session starts on, and where it came from: --model provider/id (or --provider + --model) 'flag', else
 // MINA_MODEL 'MINA_MODEL', else Pi's settings default 'pi-settings' (--provider alone keeps the settings default model).
@@ -558,6 +574,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const runEnv = { ...env, MINA: '1', MINA_MODE: p.mode ?? '', ...privacyEnv(p) };
   delete runEnv.MINA_SUBAGENTS; delete runEnv.MINA_SUBAGENT_SANDBOX;   // only as the launcher sets them below
   if (!p.passthrough) Object.assign(runEnv, layerEnv(p, env), { MINA_INSTANCE_ID: randomUUID() });
+  if (!p.dryRun) protectStores(privateStores(env));
   let command = [process.execPath, PI_CLI, ...p.args];
   let instance = null, workerDir = null;
   if (!p.passthrough && !p.sandbox && !p.dryRun) {

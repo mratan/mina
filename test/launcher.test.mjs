@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
-import { plan, startingModel, resolveModel, researchEnv, layerEnv, tuningFor, privacyEnv, subagentNote, enabledBuiltins, PI_BUILTINS, REPO } from '../bin/mina.mjs';
+import { plan, startingModel, resolveModel, researchEnv, layerEnv, tuningFor, privacyEnv, subagentNote, enabledBuiltins, PI_BUILTINS, REPO, privateStores, protectStores } from '../bin/mina.mjs';
 import { readModelTuning, tuningPath, userModelsDir, REPO_MODELS_DIR } from '../lib/model-tuning.mjs';
 import { thresholds } from '../extensions/handoff/policy.mjs';
 import { bwrapAvailable } from '../sandbox/sandbox.mjs';
-import { readFileSync, rmSync } from 'node:fs';
+import { chmodSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { needsLauncher } from './capabilities.mjs';
 import { spawnSync } from 'node:child_process';
 
 // A user tuning folder (MINA_MODELS_DIR) with one local model, as a user would keep it outside the repository: a small
@@ -514,4 +515,43 @@ test('commandTimeoutS in the sandbox configuration becomes MINA_COMMAND_TIMEOUT_
   writeFileSync(file, JSON.stringify({ commandTimeoutS: '15m' }));
   assert.throws(() => layerEnv(p, env), /invalid commandTimeoutS/);
   rmSync(dir, { recursive: true });
+});
+
+test('the stores of transcripts and Mina state are private folders (0700); a folder of another owner is left alone', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mina-stores-'));
+  const home = join(root, 'home'), agentDir = join(root, 'agent');
+  mkdirSync(join(agentDir, 'sessions'), { recursive: true, mode: 0o755 });
+  chmodSync(agentDir, 0o755);
+  const env = { PI_CODING_AGENT_DIR: agentDir, XDG_CACHE_HOME: join(root, 'cache'), XDG_STATE_HOME: join(root, 'state'), XDG_DATA_HOME: join(root, 'data') };
+  mkdirSync(join(root, 'cache', 'mina'), { recursive: true, mode: 0o755 });
+  chmodSync(join(root, 'cache', 'mina'), 0o755);
+  try {
+    const stores = privateStores(env, home);
+    assert.deepEqual(stores, [agentDir, join(root, 'cache', 'mina'), join(root, 'state', 'mina'), join(root, 'data', 'mina')]);
+    protectStores(stores);
+    for (const p of stores) assert.equal(statSync(p).mode & 0o777, 0o700, p);
+    assert.equal(statSync(join(agentDir, 'sessions')).mode & 0o777, 0o755);   // the folder mode covers its contents
+    const link = join(root, 'link');
+    symlinkSync(agentDir, link); chmodSync(agentDir, 0o755);
+    protectStores([link]);
+    assert.equal(statSync(agentDir).mode & 0o777, 0o700);
+    protectStores(['/usr']);   // not the owner's: no change, no error
+    assert.deepEqual(privateStores({}, home).slice(0, 2), [join(home, '.pi', 'agent'), join(home, '.cache', 'mina')]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a real launch makes the stores private and deletes its worker home at exit', { skip: needsLauncher }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'mina-launch-stores-'));
+  const cwd = join(root, 'project'), agentDir = join(root, 'agent'), state = join(root, 'state');
+  mkdirSync(cwd); mkdirSync(agentDir, { mode: 0o755 }); chmodSync(agentDir, 0o755);
+  const env = { ...process.env, MINA_HOST: '0', PI_CODING_AGENT_DIR: agentDir, XDG_STATE_HOME: state,
+    XDG_CACHE_HOME: join(root, 'cache'), XDG_DATA_HOME: join(root, 'data') };
+  try {
+    const out = spawnSync(process.execPath, [join(REPO, 'bin/mina.mjs'), '--lean', '--version'], { cwd, env, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(out.status, 0, out.stderr);
+    for (const p of [agentDir, join(root, 'cache', 'mina'), join(state, 'mina'), join(root, 'data', 'mina')]) assert.equal(statSync(p).mode & 0o777, 0o700, p);
+    const names = readdirSync(join(state, 'mina', 'instances'));
+    assert.equal(names.filter((n) => n.endsWith('.json')).length, 1);
+    assert.deepEqual(names.filter((n) => n.endsWith('.home')), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

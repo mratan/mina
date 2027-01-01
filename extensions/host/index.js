@@ -12,9 +12,10 @@
 import { connect } from 'node:net';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdirSync, writeFileSync } from '../../sandbox/project-fs.mjs';
+import { writeFileSync } from '../../sandbox/project-fs.mjs';
 import { join } from 'node:path';
 import { oneDialog } from '../../lib/dialog-lock.mjs';
+import { ensureMinaDir } from '../../lib/mina-dir.mjs';
 
 const CLAIM = Symbol.for('mina:host-claim');
 const ALARM_ENTRY = 'mina-host-alarm';
@@ -175,7 +176,7 @@ export default function minaHost(pi, { env = process.env, pollMs = POLL_MS, term
     if (!out.ok) { manifest = manifestText(null, out.error); return; }
     manifest = manifestText(out.result);
     try {
-      mkdirSync(join(ctx.cwd, '.mina'), { recursive: true });
+      ensureMinaDir(ctx.cwd);
       writeFileSync(join(ctx.cwd, '.mina', 'host-capabilities.json'), `${JSON.stringify(out.result, null, 1)}\n`);
     } catch { /* the manifest in the prompt is enough */ }
   }

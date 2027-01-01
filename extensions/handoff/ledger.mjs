@@ -13,10 +13,12 @@
 // - A standing entry ends only by a later user message (quoted like a source) or by the user (/mina-ledger). A task also
 //   ends when the agent records the evidence that it is done. A conflict is a question to the user, whose answer is logged.
 // The session file is the store; .mina/operator-ledger.md is a mirror for the user. An edit of the mirror is set aside
-// and reported, never read back.
+// and reported, never read back. The mirror has mode 0600, and .mina/ ignores itself for git (lib/mina-dir.mjs): it holds
+// the user's messages word for word.
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from '../../sandbox/project-fs.mjs';
+import { existsSync, readFileSync, writeFileSync, renameSync } from '../../sandbox/project-fs.mjs';
+import { ensureMinaDir } from '../../lib/mina-dir.mjs';
 import { oneDialog } from '../../lib/dialog-lock.mjs';
 import { lineage } from './recall.mjs';
 import { ANSWER_EVENT } from '../goal/ask.mjs';
@@ -236,8 +238,8 @@ export function installLedger(pi, { notify = () => {}, measure = () => {} } = {}
           notify(ctx, `mina: ${LEDGER_FILE} was changed outside mina. mina does not read it back; the edited copy is ${aside}. Use /mina-ledger to change the ledger.`, 'warning');
         }
       }
-      mkdirSync(join(ctx.cwd, '.mina'), { recursive: true });
-      writeFileSync(path, text);
+      ensureMinaDir(ctx.cwd);
+      writeFileSync(path, text, { mode: 0o600 });
       written = text;
     } catch { /* the mirror is a convenience: the session file is the store */ }
   };

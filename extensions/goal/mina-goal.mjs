@@ -24,7 +24,8 @@ import { loadTuning, readModelTuning } from '../../lib/model-tuning.mjs';
 import { ASK_TOOL, WIDGET, OTHER, DETAILS, ANSWER_EVENT, optionLabel, answerTyped, questionLines, validateOperatorAction, operatorProcedure } from './ask.mjs';
 import { instanceDecisions } from '../../lib/instance-decisions.mjs';
 import { oneDialog, serialUi } from '../../lib/dialog-lock.mjs';
-import { parseGoalArgs, goalCommandSuggestion, upstreamArgs, numberChecks, formatChecks, parseCheckLines, goalInstructions, rejectionFeedback, isMinaPath, isCheckPath, checkScriptsIn, unusedCheckScripts, dryRunVerdict, proposalSummary, statusLine, formatStatus, stripGoalPrompts, goalInstructionsMinimal, minimizeGoalRules } from './checks.mjs';
+import { ensureMinaDir } from '../../lib/mina-dir.mjs';
+import { parseGoalArgs, goalCommandSuggestion, upstreamArgs, numberChecks, formatChecks, parseCheckLines, goalInstructions, rejectionFeedback, isMinaPath, isCheckPath, projectRel, checkScriptsIn, unusedCheckScripts, dryRunVerdict, proposalSummary, statusLine, formatStatus, stripGoalPrompts, goalInstructionsMinimal, minimizeGoalRules } from './checks.mjs';
 
 export const ENTRY = 'mina-goal';
 export const DRAFTS = '.mina/checks-proposed'; // revised check scripts waiting for the user (not frozen)
@@ -40,10 +41,12 @@ const OUTPUT_KEEP = 4000;
 // (research context) stays, and so does checks/: old check scripts are shown to the user at the next proposal, to be
 // revised or dropped. Returns the archive folder (relative), or null when there was nothing to move.
 // host-capabilities.json is the host broker's report on the host (extensions/host), not the goal's: it stays.
-const KEEP = new Set(['briefs', 'archive', 'checks', 'host-capabilities.json']);
+// .gitignore keeps the folder out of git (lib/mina-dir.mjs), and the user can have edited it: it stays.
+const KEEP = new Set(['briefs', 'archive', 'checks', 'host-capabilities.json', '.gitignore']);
 export function archivePreviousGoal(cwd, { now = new Date() } = {}) {
   const dir = join(cwd ?? '.', '.mina');
   let names; try { names = readdirSync(dir); } catch { return null; }
+  ensureMinaDir(cwd);
   const move = names.filter((n) => !KEEP.has(n));
   if (!move.length) return null;
   const rel = join('.mina', 'archive', now.toISOString().slice(0, 19).replace(/[:T]/g, '-'));
@@ -187,6 +190,7 @@ export function createMinaGoal(pi, { goalExtension, env = process.env, sandboxAv
         + 'Make the work pass them, or call goal_blocked if you cannot.' }, { triggerTurn: true });
       return;
     }
+    if (a.files.length) ensureMinaDir(ctx.cwd);
     for (const f of a.files) { const p = resolve(ctx.cwd ?? '.', f.path); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, f.content); }
     for (const d of a.draftPaths ?? []) { try { rmSync(join(ctx.cwd ?? '.', d)); } catch { /* already gone */ } }
     state = { ...state, pendingAmendment: undefined };
@@ -499,7 +503,7 @@ export function createMinaGoal(pi, { goalExtension, env = process.env, sandboxAv
       }
       const outside = files.filter((f) => !isCheckPath(relative(ctx?.cwd ?? '.', resolve(ctx?.cwd ?? '.', f.path)), ctx?.cwd));
       if (outside.length) throw new Error(`files must be under .mina/checks/: ${outside.map((f) => f.path).join(', ')}`);
-      const writeFiles = () => { for (const f of files) { const p = resolve(ctx?.cwd ?? '.', f.path); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, f.content); } };
+      const writeFiles = () => { if (files.length) ensureMinaDir(ctx?.cwd); for (const f of files) { const p = resolve(ctx?.cwd ?? '.', f.path); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, f.content); } };
       // Before acceptance .mina/checks/ is writable anyway: write now, so the existence check below sees the files.
       if (!amending) writeFiles();
       let checks = numberChecks((params.checks ?? []).filter((c) => String(c.command ?? '').trim()).map((c) => ({ command: c.command.trim(), proves: String(c.proves ?? '').trim() })));
@@ -746,6 +750,10 @@ export function createMinaGoal(pi, { goalExtension, env = process.env, sandboxAv
   pi.on('tool_call', async (event, ctx) => {
     // The native edit can queue its first turn before the /goal command handler returns.
     if (event.toolName === 'goal_complete') syncObjective(ctx);
+    // The agent's own write into .mina/ (a plan, a brief) can create the folder: it must ignore itself for git first.
+    if ((event.toolName === 'write' || event.toolName === 'edit') && projectRel(event.input?.path, ctx?.cwd).startsWith('.mina/')) {
+      try { ensureMinaDir(ctx.cwd); } catch { /* the write itself reports a problem with the folder */ }
+    }
     if (!state || state.status !== 'active') return undefined;
     if (event.toolName === 'write' || event.toolName === 'edit') {
       const path = event.input?.path;

@@ -87,7 +87,7 @@ The agent then does these steps without your help:
 
 `mina_checks` shows which checks pass. After a compaction or a handoff, Mina repeats the goal, the checks, and the plan.
 If the objective is the path of a file, Mina loads the file as the objective. Use this for long instructions.
-A new goal moves the old working files of `.mina/` to `.mina/archive/`. The briefs and the checks stay.
+A new goal moves the old working files of `.mina/` to `.mina/archive/`. The briefs, the checks, and `.mina/.gitignore` stay.
 
 ### Working checks and protected checks
 
@@ -723,6 +723,12 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 | `~/.cache/mina/code-search/` | The private copies of the code files and the indexes of `code_search`. Mina deletes each at the end of its session. |
 | `~/.cache/mina/literature/`, `~/.cache/mina/mcp/` | The literature cache, and the homes and connection logs of the literature servers |
 | `~/.local/state/mina/hostd/` | The state and audit log of the host broker |
+| `<project>/.mina/` | The working files of Mina in a project: the plan, briefs, check scripts, the host report, and the copy of the operator ledger |
+
+The copy of the operator ledger (`.mina/operator-ledger.md`) holds your messages word for word. It has mode 0600.
+The `.mina/` folder ignores itself for git. When Mina makes the folder or writes to it, Mina writes `.mina/.gitignore` with `*`.
+If `.mina/.gitignore` exists, Mina does not change it. To keep new files of `.mina/` in git, edit that file.
+Git keeps the files in `.mina/` that it tracked before.
 
 ## Problems
 

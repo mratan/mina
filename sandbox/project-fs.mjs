@@ -10,9 +10,14 @@ export function readFileSync(path, encoding) {
   const bytes = operation('read', path);
   return encoding ? bytes.toString(typeof encoding === 'string' ? encoding : encoding.encoding) : bytes;
 }
-export function writeFileSync(path, content) {
-  if (!contained()) return fs.writeFileSync(path, content);
-  return operation('write', path, { data: Buffer.from(content).toString('base64') });
+// options.mode (optional): the file gets this mode before the content goes in, also when the file exists.
+export function writeFileSync(path, content, options) {
+  const mode = options?.mode;
+  if (contained()) return operation('write', path, { data: Buffer.from(content).toString('base64'), ...(mode === undefined ? {} : { mode }) });
+  if (mode === undefined) return fs.writeFileSync(path, content);
+  const fd = fs.openSync(path, 'w', mode);
+  try { fs.fchmodSync(fd, mode); fs.writeFileSync(fd, content); } finally { fs.closeSync(fd); }
+  return undefined;
 }
 export function mkdirSync(path, options) {
   return contained() ? operation('mkdir', path, { recursive: options?.recursive ?? false }) : fs.mkdirSync(path, options);

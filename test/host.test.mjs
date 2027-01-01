@@ -123,6 +123,7 @@ test('extension: manifest in the system prompt and .mina; a subagent instance ge
   assert.equal(event.systemPromptOptions.sections.identity, 'ID');
   assert.equal(event.systemPromptOptions.customPrompt, 'PROVIDER PREAMBLE');
   assert.ok(existsSync(join(cwd, '.mina', 'host-capabilities.json')));
+  assert.ok(readFileSync(join(cwd, '.mina', '.gitignore'), 'utf8').split('\n').includes('*'), '.mina/ ignores itself for git');
   assert.ok(b.seen.every((r) => r.grant === 'G'));
   const child = fakePi();
   minaHost(child, { env });                                   // a subagent loads it while the parent is live

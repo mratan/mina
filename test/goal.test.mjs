@@ -305,7 +305,7 @@ test("a new /goal moves the previous goal's working files to .mina/archive/, kee
   const f = fakePi();
   await f.commands.goal.handler('pass three --protect-checks', { cwd, hasUI: false });
   const left = readdirSync(join(cwd, '.mina')).sort();
-  assert.deepEqual(left, ['archive', 'briefs', 'checks']);                          // old checks are offered at the next proposal
+  assert.deepEqual(left, ['.gitignore', 'archive', 'briefs', 'checks']);            // old checks are offered at the next proposal; .mina/ ignores itself for git
   const [dir] = readdirSync(join(cwd, '.mina', 'archive'));
   assert.deepEqual(readdirSync(join(cwd, '.mina', 'archive', dir)).sort(), ['doubts.md', 'numbers.md', 'plan.md', 'provenance.md', 'reverify.py']);
   assert.match(f.messages[0].content, new RegExp(`previous goal's working files[^]*\\.mina/archive/${dir}`));

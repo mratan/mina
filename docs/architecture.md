@@ -203,7 +203,12 @@ The operator ledger keeps your instructions in your own words:
 
 The goal text and its checks stay the acceptance bar. No ledger entry relaxes a protected check.
 The session file is the store. Mina writes a copy to `.mina/operator-ledger.md` for you to read.
-Mina never reads that file back. If it changed outside Mina, Mina moves the changed copy aside and tells you. To change the ledger, use `/mina-ledger`.
+The copy has mode 0600. Only your user account reads and writes it.
+The copy holds your messages word for word. Thus the `.mina/` folder ignores itself for git.
+If `.mina/.gitignore` is not there, Mina writes it with `*` each time that Mina makes the folder or writes to it.
+This file changes no tracked file and needs no access to `.git`. If `.mina/.gitignore` exists, Mina does not change it.
+Git keeps the files in `.mina/` that it tracked before, and it shows their changes. Git ignores only the new files.
+Mina never reads `.mina/operator-ledger.md` back. If it changed outside Mina, Mina moves the changed copy aside and tells you. To change the ledger, use `/mina-ledger`.
 
 ## Model tuning files
 

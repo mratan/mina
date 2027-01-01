@@ -50,7 +50,11 @@ async function execute({ action, args = {} }) {
       const bytes = Buffer.from(args.data, 'base64');
       if (bytes.toString('base64') !== args.data) throw new Error('invalid base64 write');
       if (bytes.length > MAX) throw new Error('write exceeds byte limit');
-      await writeFile(args.path, bytes);
+      if (args.mode === undefined) { await writeFile(args.path, bytes); return { bytesWritten: bytes.length }; }
+      // An optional mode (0 to 0o777): set before the content goes in, also on an existing file.
+      if (!Number.isInteger(args.mode) || args.mode < 0 || args.mode > 0o777) throw new Error('invalid write mode');
+      const f = await open(args.path, 'w', args.mode);
+      try { await f.chmod(args.mode); await f.writeFile(bytes); } finally { await f.close(); }
       return { bytesWritten: bytes.length };
     }
     case 'mkdir': await mkdir(args.path, { recursive: args.recursive ?? true }); return { created: true };

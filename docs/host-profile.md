@@ -725,10 +725,31 @@ Replace `<mina>` with the absolute path of your Mina folder, and `SHA256` with t
 The gate refuses these pushes:
 
 - A push to an `origin` URL other than `--remote-url`.
+- A `--remote-url` that is not ssh (`user@host:path` or `ssh://`), `https://`, or a local path (`file://`).
+- A git config rule `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` that rewrites `--remote-url`.
+- A `remote` section in the git config that has the name of `--remote-url`.
+- For `https://`, an `http.*` or `credential.*` key in the git config of the repository. The gate uses only these keys from your global git config.
 - A branch that `--branches` does not match.
 - A push that is not a fast-forward. Thus, the gate never force-pushes, rewrites history, or deletes a branch.
 - Outgoing files larger than `--max-mb` (20 MiB by default).
 - A gitleaks finding in an outgoing commit.
+
+The agent can write the `.git` folder of the project, but the gate runs git on the host with your user.
+Thus, the gate fetches from and pushes to the literal `--remote-url`, never to the remote name `origin`.
+As a result, `remote.origin.pushurl` and other `remote.origin.*` keys do not change the destination.
+After a fetch or a push, the gate updates `refs/remotes/origin/<branch>`, as before.
+
+Each git command of the gate, and the git command that gitleaks starts, ignores these items in the repository:
+
+- Hooks in `.git/hooks`, in `core.hooksPath`, and in `hook.*` keys.
+- The commands in `core.fsmonitor`, `core.askPass`, `core.alternateRefsCommand`, `core.sshCommand`, and `gpg.*`.
+- Credential helpers, for ssh and local paths.
+- textconv and external diff drivers.
+- Signed pushes, submodule recursion, and automatic garbage collection.
+
+The gate ignores the system git config (`GIT_CONFIG_NOSYSTEM=1`). It uses your global git config.
+If your global git config sets `core.sshCommand`, the gate uses it. If not, the gate uses `ssh`.
+The gate permits only the transport of `--remote-url`.
 
 gitleaks runs offline with `host/gitleaks.toml`, which has only the default rules.
 The repository's `.gitleaks.toml`, `.gitleaksignore`, and `gitleaks:allow` comments do not apply, because the agent can edit them. The gate fails closed.

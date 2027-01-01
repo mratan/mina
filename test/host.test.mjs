@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
@@ -21,9 +21,18 @@ const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 const CLAIM = Symbol.for('mina:host-claim');
 
+// Each temporary folder of this file, deleted when the file ends, also after a failed test.
+const scratchDirs = [];
+function scratch(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratchDirs.push(dir);
+  return dir;
+}
+after(() => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); });
+
 // A stand-in broker: answers each JSON line with handler(req) and records the requests.
 async function fakeBroker(handler) {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-hostd-'));
+  const dir = scratch('mina-hostd-');
   const socket = join(dir, 'sock');
   const seen = [];
   const server = createServer((c) => {
@@ -111,7 +120,7 @@ test('extension: manifest in the system prompt and .mina; a subagent instance ge
   delete globalThis[CLAIM];
   const b = await fakeBroker((req) => (req.op === 'capabilities' ? { ok: true, result: CAPS } : { ok: true, result: { pending: [], acked: [] } }));
   const env = { MINA_HOST_SOCKET: b.socket, MINA_HOST_GRANT_FILE: b.grantFile };
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-proj-'));
+  const cwd = scratch('mina-proj-');
   const parent = fakePi();
   minaHost(parent, { env, pollMs: 60_000 });
   assert.ok(parent.tools.mina_host);
@@ -148,21 +157,21 @@ test('extension: mina_host is activated when a continued transcript did not decl
   pi.getActiveTools = () => [...active];
   pi.setActiveTools = (names) => { sets.push(names); active = [...names]; };
   minaHost(pi, { env, pollMs: 60_000 });
-  await pi.emit('session_start', {}, { cwd: mkdtempSync(join(tmpdir(), 'mina-proj-')) });
+  await pi.emit('session_start', {}, { cwd: scratch('mina-proj-') });
   assert.deepEqual(active, ['read', 'bash', 'mina_sandbox_request', 'mina_host']);
-  await pi.emit('session_start', {}, { cwd: mkdtempSync(join(tmpdir(), 'mina-proj-')) });
+  await pi.emit('session_start', {}, { cwd: scratch('mina-proj-') });
   assert.equal(sets.length, 1, 'no change when mina_host is already active');
   await pi.emit('session_shutdown');
   const older = fakePi();                                                   // a Pi without the active-tool API
   minaHost(older, { env, pollMs: 60_000 });
-  await older.emit('session_start', {}, { cwd: mkdtempSync(join(tmpdir(), 'mina-proj-')) });
+  await older.emit('session_start', {}, { cwd: scratch('mina-proj-') });
   await older.emit('session_shutdown');
   await b.close();
 });
 
 // Pi 1.12 keeps recorded tools and activates new extension tools that the transcript never mentioned.
 test('real pi: a continued transcript keeps its tools and gets newly registered tools, including mina_host', () => {
-  const root = mkdtempSync(join(tmpdir(), 'mina-host-resume-'));
+  const root = scratch('mina-host-resume-');
   const project = join(root, 'project'), sessions = join(root, 'sessions');
   mkdirSync(project); mkdirSync(sessions); mkdirSync(join(root, 'agent'));
   const ts = '2026-10-29T19:46:03.193Z';
@@ -204,7 +213,7 @@ test('real pi: a continued transcript keeps its tools and gets newly registered 
 test('the capability cache cannot overwrite a controller file through a project symlink', { skip: needsSandbox }, async () => {
   delete globalThis[CLAIM];
   const b = await fakeBroker((req) => req.op === 'capabilities' ? { ok: true, result: CAPS } : { ok: true, result: { pending: [] } });
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-host-cache-'));
+  const cwd = scratch('mina-host-cache-');
   const victim = join(b.dir, 'private.json'), target = join(cwd, '.mina', 'host-capabilities.json');
   writeFileSync(victim, 'PRIVATE_CAPABILITY_CANARY'); mkdirSync(join(cwd, '.mina')); symlinkSync(victim, target);
   const originalCwd = process.cwd();
@@ -236,7 +245,7 @@ test('alarms: put into the conversation first, acknowledged after; a pending ala
     return { ok: true, result: CAPS };
   });
   minaHost(pi, { env: { MINA_HOST_SOCKET: b.socket, MINA_HOST_GRANT_FILE: b.grantFile }, pollMs: 60_000 });
-  await pi.emit('session_start', {}, { cwd: mkdtempSync(join(tmpdir(), 'mina-proj-')) });
+  await pi.emit('session_start', {}, { cwd: scratch('mina-proj-') });
   assert.deepEqual(order, ['sent:a-1', 'ack:a-1']);
   assert.equal(pi.sent[0].o.triggerTurn, true);
   assert.match(pi.sent[0].m.content, /mina host alarm \(beat/);
@@ -418,7 +427,7 @@ test('alarms stay pending at the broker while a handoff is under way', async () 
   });
   try {
     minaHost(pi, { env: { MINA_HOST_SOCKET: b.socket, MINA_HOST_GRANT_FILE: b.grantFile }, pollMs: 60_000 });
-    const ctx = { cwd: mkdtempSync(join(tmpdir(), 'mina-proj-')) };
+    const ctx = { cwd: scratch('mina-proj-') };
     await pi.emit('session_start', {}, ctx);
     assert.equal(pi.sent.length, 0);
     assert.ok(!b.seen.some((r) => r.op === 'alarms'));
@@ -688,7 +697,7 @@ test('sandbox: only the broker socket folder and the grant enter the outer layer
   assert.ok(!s.includes('/run/user/4242/bus'));
   const box = settings({ cwd: tmpdir(), env });
   assert.ok(box.hidden.includes(hp.inside));
-  const dir = mkdtempSync(join(tmpdir(), 'mina-host-inside-'));
+  const dir = scratch('mina-host-inside-');
   assert.ok(!innerArgs({ cwd: '/p', hidden: [dir] }).includes(dir), 'outside paths are not mounted into the empty worker root');
   assert.deepEqual(hostEnv({ brokerDir: '/b', grantFile: '/g/grant' }, { sandboxed: true, uid: 4242, env }), { MINA_HOST_SOCKET: hp.socket, MINA_HOST_GRANT_FILE: hp.grant });
   assert.deepEqual(hostEnv({ unavailable: 'down' }, { sandboxed: true, env }), { MINA_HOST_UNAVAILABLE: 'down' });
@@ -745,7 +754,7 @@ test('native workload submission IDs follow tool identity, not model fields, acr
 });
 
 test('transport timeout and lost connection preserve workload identity and do not imply cancellation', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-receipt-test-'));
+  const dir = scratch('mina-receipt-test-');
   const socket = join(dir, 'sock');
   for (const drop of [false, true]) {
     const server = createServer((c) => c.on('data', () => { if (drop) c.end(); }));
@@ -912,7 +921,7 @@ test('Pi renders a long confirmation message in full: wrapped, nothing cut', asy
 });
 
 test('openHostSession: an unregistered project gets a session only from a policy-capable broker; MINA_HOST=0 is off', async () => {
-  const runtime = mkdtempSync(join(tmpdir(), 'mina-runtime-'));
+  const runtime = scratch('mina-runtime-');
   let result = { registered: false, grant: 'G1', session: 's1', policy_protocol: POLICY_PROTOCOL };
   const b = await fakeBroker((req) => (req.op === 'session_open' ? { ok: true, result } : { ok: false, error: { code: 'INVALID', message: 'x' } }));
   const env = { MINA_HOSTD_RUNTIME: b.dir, XDG_RUNTIME_DIR: runtime, MINA_HOST_CONFIG: join(runtime, 'none.json') };
@@ -935,10 +944,10 @@ test('the host policy folder is never writable for the agent: not in the outer l
   // Read-only checks of the real path: the bind list, and access(2) through `test -w`. Nothing is written there.
   const home = homedir();
   const policyDir = join(home, '.config', 'mina');
-  const project = mkdtempSync(join(tmpdir(), 'mina-policy-sandbox-'));
+  const project = scratch('mina-policy-sandbox-');
   try {
-    const scratch = mkdtempSync(join(tmpdir(), 'mina-rt-'));
-    const env = { XDG_RUNTIME_DIR: scratch, PI_CODING_AGENT_DIR: join(scratch, 'agent') };
+    const runtime = scratch('mina-rt-');
+    const env = { XDG_RUNTIME_DIR: runtime, PI_CODING_AGENT_DIR: join(runtime, 'agent') };
     const s = settings({ cwd: project, env, config: {} });
     const args = outerArgs(s, { env });
     const binds = args.flatMap((a, i) => (a === '--bind' ? [args[i + 1]] : []));
@@ -960,7 +969,7 @@ test('extension: the note of an old broker that Mina did not restart is shown at
   const pis = [];
   t.after(async () => { for (const pi of pis) await pi.emit('session_shutdown'); await b.close(); });
   const notes = [];
-  const ctx = { cwd: mkdtempSync(join(tmpdir(), 'mina-proj-')), ui: { notify: (text, level) => notes.push([text, level]) } };
+  const ctx = { cwd: scratch('mina-proj-'), ui: { notify: (text, level) => notes.push([text, level]) } };
   const pi = fakePi();
   pis.push(pi);
   minaHost(pi, { env: { MINA_HOST_SOCKET: b.socket, MINA_HOST_GRANT_FILE: b.grantFile, MINA_HOST_STALE: 'The host broker runs older code.' }, pollMs: 60_000 });

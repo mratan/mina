@@ -102,7 +102,8 @@ These rules keep a hidden folder hidden when files change:
   This applies to all hidden paths, also to the built-in credential paths.
 - The roots and the hidden paths of the workers are the real paths at the launch. If a worker changes a symlink later, the change does not move a root or a hidden path.
 - A trusted host process that moves a hidden folder during a worker call is outside this guarantee, as for the scan.
-  Host workloads (`mina_host`) count as such processes: they do not get these pins, and they can read the whole host. After such a move, the next worker call refuses.
+  Host workloads (`mina_host`) count as such processes: they do not get these pins. After such a move, the next worker call refuses.
+  A workload without the command sandbox can read the whole host. A `{command}` workload in the command sandbox sees an empty home folder on Linux, but it can read the host outside the home folder.
 
 A pinned parent folder is a mount point in the worker. This changes some file operations in that folder:
 

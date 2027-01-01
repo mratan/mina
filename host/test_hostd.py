@@ -2336,7 +2336,8 @@ class WorkloadSandboxPolicyTest(unittest.TestCase):
     """The workload command sandbox's hidden paths and network, and the broker's private state, without a broker."""
 
     def setUp(self):
-        self.home = os.path.realpath(tempfile.mkdtemp(prefix='mina-hostd-home-'))
+        # Not in /tmp: the command sandbox has a private /tmp, which would hide this fake HOME anyway.
+        self.home = os.path.realpath(tempfile.mkdtemp(prefix='mina-hostd-home-', dir='/var/tmp' if os.access('/var/tmp', os.W_OK) else None))
         self.addCleanup(shutil.rmtree, self.home, True)
         self.agent = os.path.join(self.home, '.pi', 'agent')
         os.makedirs(self.agent)
@@ -2385,6 +2386,73 @@ class WorkloadSandboxPolicyTest(unittest.TestCase):
         with self.assertRaises(hostd.Refusal) as e:
             self.sandbox(PI_CODING_AGENT_DIR=self.agent)
         self.assertEqual(e.exception.code, 'BLOCKED')
+
+    def run_sandboxed(self, sb, script):
+        """Runs a shell script in the real bwrap command sandbox, with the fake HOME of this test."""
+        a = self.sandbox(sb, PI_CODING_AGENT_DIR=self.agent)
+        r = subprocess.run([*a, '/bin/sh', '-c', script], capture_output=True, text=True, timeout=60,
+                           env={**self.env, 'PATH': '/usr/bin:/bin'})
+        return r.stdout + r.stderr
+
+    def home_fixture(self):
+        """Files under the fake HOME, outside the project: notes, another project, Mina's and Pi's state."""
+        h = lambda *p: os.path.join(self.home, *p)
+        for path in ('notes.txt', 'other-project/README.md', '.pi/agent/sessions/s.jsonl', '.cache/mina/tool-results/r.txt',
+                     '.local/share/mina/artifact.txt', '.bash_history', 'data/input.csv', 'data/.pi/agent/s.jsonl',
+                     'out/old.txt', '.ssh/id_test', 'project/code.py'):
+            os.makedirs(os.path.dirname(h(path)), exist_ok=True)
+            put(h(path), f'CONTENT-OF-{path}\n')
+        return h
+
+    @unittest.skipUnless(BWRAP, NEEDS_BWRAP)
+    def test_workload_command_does_not_see_the_home_folder(self):
+        h = self.home_fixture()
+        out = self.run_sandboxed({}, f'cd {self.home} && ls -a; cat notes.txt other-project/README.md .pi/agent/sessions/s.jsonl '
+                                     '.cache/mina/tool-results/r.txt .local/share/mina/artifact.txt .bash_history data/input.csv; '
+                                     'cat project/code.py; echo made > project/made.txt && echo PROJECT_WRITABLE')
+        for secret in ('notes.txt', 'other-project', '.pi/agent', '.cache/mina', '.local/share/mina', '.bash_history', 'data/input.csv'):
+            self.assertNotIn(f'CONTENT-OF-{secret}', out)
+        for name in ('notes.txt', 'other-project', '.bash_history', 'data'):
+            self.assertNotRegex(out, rf'(?m)^{re.escape(name)}$')
+        self.assertIn('CONTENT-OF-project/code.py', out)
+        self.assertIn('PROJECT_WRITABLE', out)
+        self.assertTrue(os.path.exists(h('project', 'made.txt')))
+
+    @unittest.skipUnless(BWRAP, NEEDS_BWRAP)
+    def test_workload_command_sees_its_registered_folders_but_not_hidden_paths_in_them(self):
+        h = self.home_fixture()
+        sb = {'write': ['{project}', '~/out'], 'readonly': ['~/data']}
+        out = self.run_sandboxed(sb, f'cat {h("data/input.csv")}; echo x > {h("data/new.txt")} || echo DATA_READ_ONLY; '
+                                     f'cat {h("out/old.txt")}; echo made > {h("out/made.txt")} && echo OUT_WRITABLE; '
+                                     f'cat {h("data/.pi/agent/s.jsonl")}; cat {h("notes.txt")}')
+        for word in ('CONTENT-OF-data/input.csv', 'DATA_READ_ONLY', 'CONTENT-OF-out/old.txt', 'OUT_WRITABLE', 'CONTENT-OF-data/.pi'):
+            self.assertIn(word, out)
+        self.assertNotIn('CONTENT-OF-notes.txt', out)
+        self.assertFalse(os.path.exists(h('data', 'new.txt')))
+        self.assertTrue(os.path.exists(h('out', 'made.txt')))
+        # A registered folder that holds the whole home still hides credentials and the state of Mina and Pi.
+        out = self.run_sandboxed({'write': ['{project}'], 'readonly': ['~']},
+                                 f'cd {self.home} && cat notes.txt .ssh/id_test .pi/agent/sessions/s.jsonl '
+                                 '.cache/mina/tool-results/r.txt .local/share/mina/artifact.txt project/code.py')
+        for word in ('CONTENT-OF-notes.txt', 'CONTENT-OF-project/code.py'):
+            self.assertIn(word, out)
+        for secret in ('.ssh', '.pi/agent', '.cache/mina', '.local/share/mina'):
+            self.assertNotIn(f'CONTENT-OF-{secret}', out)
+
+    @unittest.skipUnless(BWRAP, NEEDS_BWRAP)
+    def test_a_write_folder_inside_a_read_only_folder_stays_writable(self):
+        h = self.home_fixture()
+        os.makedirs(h('data', 'results'))
+        out = self.run_sandboxed({'write': ['{project}', '~/data/results'], 'readonly': ['~/data']},
+                                 f'echo r > {h("data/results/r.txt")} && echo RESULTS_WRITABLE; echo x > {h("data/x")} || echo DATA_READ_ONLY')
+        self.assertIn('RESULTS_WRITABLE', out)
+        self.assertIn('DATA_READ_ONLY', out)
+
+    def test_workload_sandbox_hides_pi_and_mina_state(self):
+        self.home_fixture()
+        hidden = hidden_of(self.sandbox({}, PI_CODING_AGENT_DIR=self.agent))
+        for p in ('.pi', '.cache/mina', '.local/share/mina'):
+            self.assertIn(os.path.join(self.home, p), hidden, p)
 
     def test_workload_network_is_offline_unless_open(self):
         self.assertTrue(offline(self.sandbox({})))

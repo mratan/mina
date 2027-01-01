@@ -812,6 +812,9 @@ REPO = os.path.dirname(HERE)
 HIDDEN = ['~/.ssh', '~/.gnupg', '~/.aws', '~/.netrc', '~/.git-credentials', '~/.docker', '~/.config/gh', '~/.config/mina/keys']
 AGENT_HIDDEN = ['auth.json', 'mcp-auth.json', 'mcp-oauth', 'pi-pkg-cfg/pi-web-search']   # in Pi's agent folder
 BROKER_HIDDEN = ['~/.config/mina', '~/.local/state/mina']
+# Transcripts of every project, tool results, literature and artifacts: hidden where a registered folder holds them (the
+# home folder itself is hidden, see command_sandbox). Pi's agent folder too, if PI_CODING_AGENT_DIR moves it.
+STATE_HIDDEN = ['~/.pi', '~/.cache/mina', '~/.local/share/mina']
 
 
 class ConfigError(Exception):
@@ -871,9 +874,13 @@ def user_hidden(home=None, env=None):
 
 def command_sandbox(project, sb, tmpdir=None, log=None):
     """bwrap arguments for a workload's command: read-only root, GPUs available, private /tmp and runtime folder (no user
-    bus, no host lock files), credential paths hidden (mina's list, the owner's sandbox "hide" list, the workload's own);
-    only the registered folders writable, and the registered read-only folders inside them bound back read-only (the
-    campaign's lockout and run records). No network unless the workload's sandbox says "network": "open"."""
+    bus, no host lock files), an empty home folder (a tmpfs: other projects, transcripts, caches, browser profiles and
+    shell history stay out of the command's output), credential paths hidden (mina's list, the owner's sandbox "hide"
+    list, the workload's own, and the state of Pi and Mina). The project (read-only unless registered as writable), the
+    registered writable folders and the registered read-only folders are bound back: a folder inside another one after
+    it, so the read-only run records inside a writable campaign folder stay read-only, and a writable folder inside a
+    read-only one stays writable. The hidden paths come after them. No network unless the workload's sandbox says
+    "network": "open". macOS (Seatbelt) hides the same paths, but not the home folder."""
     network = sb.get('network', 'offline')
     if hostpolicy.network_problem(network):
         raise Refusal('INVALID', hostpolicy.network_problem(network))
@@ -881,19 +888,28 @@ def command_sandbox(project, sb, tmpdir=None, log=None):
         hidden = default_hidden() + user_hidden() + [os.path.expanduser(p) for p in BROKER_HIDDEN]
     except ConfigError as e:
         raise Refusal('BLOCKED', f'cannot tell which credential paths to hide: {e}') from e
+    agent = (os.environ.get('PI_CODING_AGENT_DIR') or '').strip()
+    state = [os.path.expanduser(p) for p in STATE_HIDDEN] + ([os.path.abspath(os.path.expanduser(agent))] if agent else [])
+    # Not a folder that holds the project: the project stays visible.
+    hidden += [p for p in state if not (project + '/').startswith(os.path.realpath(p).rstrip('/') + '/')]
     sub_ = lambda p: os.path.expanduser(p.replace('{project}', project))
     if DARWIN:
         return seatbelt_sandbox(project, sb, hidden, sub_, network, tmpdir, log)
     a = ['bwrap', '--ro-bind', '/', '/', '--dev-bind', '/dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', f'/run/user/{UID}']
-    for p in map(sub_, sb.get('write', ['{project}'])):
-        if os.path.exists(p):
-            a += ['--bind', p, p]
-    for p in map(sub_, sb.get('readonly', [])):
-        if os.path.exists(p):
-            a += ['--ro-bind', p, p]
-    for p in hidden + list(map(sub_, sb.get('hide', []))):
-        if os.path.islink(p):
-            p = os.path.realpath(p)
+    home = os.path.realpath(os.path.expanduser('~'))
+    # Sorted by depth: a mount hides the mounts under it, so the inner folder goes after the outer one. At the same
+    # depth: the empty home first, then the project, the writable folders, the read-only folders.
+    mounts = [(0, '--tmpfs', home)] if home != '/' and os.path.isdir(home) else []
+    mounts += [(1, '--ro-bind', project)] + [(2, '--bind', p) for p in map(sub_, sb.get('write', ['{project}']))] \
+        + [(3, '--ro-bind', p) for p in map(sub_, sb.get('readonly', []))]
+    depth = lambda p: len(os.path.normpath(p).split('/'))
+    for _, _, how, p in sorted((depth(p), rank, how, p) for rank, how, p in mounts if os.path.exists(p)):
+        a += [how, p] if how == '--tmpfs' else [how, p, p]
+    masks = [os.path.realpath(p) if os.path.islink(p) else p for p in hidden + list(map(sub_, sb.get('hide', [])))]
+    dirs = [p.rstrip('/') + '/' for p in masks if os.path.isdir(p)]
+    for p in dict.fromkeys(masks):
+        if any(p.startswith(d) and p != d[:-1] for d in dirs):
+            continue   # inside a hidden folder already (bwrap cannot make a mount point in its read-only tmpfs)
         if os.path.isdir(p):
             a += ['--tmpfs', p, '--remount-ro', p]
         elif os.path.exists(p):

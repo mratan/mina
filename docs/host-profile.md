@@ -119,6 +119,7 @@ mina host access reset      # removes it: Mina asks again at the next start
 ```
 
 The jobs of a preset project run in the broker's command sandbox. They can write only in the project, and they are offline unless the project is trusted and `presets.trusted.network` is `open`.
+On Linux, they see an empty home folder. Only the project comes back (see [parameterized workloads](#parameterized-workloads)).
 Each job runs at most `presets.max_s` seconds (default 3600). A job that waits for a resource waits at most 900 seconds.
 
 A preset project can also have its own keys, for example a pinned workload or a service.
@@ -877,9 +878,16 @@ Thus, a workload can take arguments, with these controls:
 - **`{command}`:** the agent's own argv. By default, it runs in a bubblewrap sandbox that the broker makes:
   - A read-only root, with the devices available.
   - A private `/tmp` and runtime folder: no user bus and no host lock files.
-  - Hidden credential paths.
-  - Write access only to `sandbox.write`. Folders in `sandbox.readonly` come back read-only.
+  - An empty home folder (a `tmpfs`). Other projects, transcripts, caches, browser profiles, and shell history are not visible.
+    The command can write in this empty folder. The broker discards its contents at the end of the command.
+  - The project comes back read-only. Folders in `sandbox.write` come back writable. Folders in `sandbox.readonly` come back read-only.
+    An inner folder comes after its outer folder. Thus, a `readonly` folder in a `write` folder is read-only, and a `write` folder in a `readonly` folder is writable.
+  - Hidden credential paths, also in the folders that come back. The broker also hides `~/.pi` (or `PI_CODING_AGENT_DIR`), `~/.cache/mina`, and `~/.local/share/mina`.
+    These folders hold the transcripts of all projects, tool results, literature, and artifacts. A folder that holds the project stays visible.
   - No network, unless the workload sets `"network": "open"` in `sandbox`.
+
+  If a command needs a tool or data in your home folder, add its folder to `sandbox.readonly`. An example is a conda environment in `~/miniforge3`.
+  The command can read the host outside your home folder, for example `/opt`, `/usr`, and projects in other folders.
 
   With `command_sandbox: false`, the broker gives the command to a launcher that runs it in its own sandbox, for example a podman container.
 - **`pin`:** the SHA-256 of each file that runs on the host side. The agent can edit project files, so the broker refuses a pinned file that changed.
@@ -1007,6 +1015,7 @@ The code is in `host/darwin.py`. The differences are at the end of this section.
 The command of a parameterized workload runs as `sandbox-exec -p PROFILE -D NAME=PATH ... -- COMMAND`. Paths go in as `-D` parameters, never into the profile text.
 
 - Everything is readable and the GPU is usable, as with the read-only root of bwrap.
+  The home folder is not empty on macOS. The profile hides only the hidden paths, which include `~/.pi`, `~/.cache/mina`, and `~/.local/share/mina`.
 - Writes go only to the writable folders of the workload and to a private `TMPDIR`. The private `TMPDIR` is new for each workload, and it is removed at its end.
 - `/private/tmp` and your temporary folder (`getconf DARWIN_USER_TEMP_DIR`) are hidden. They are the private `/tmp` and runtime folder of Linux. Writable folders inside them stay visible.
 - The read-only folders and the hidden paths come after the writable folders. Your Keychain folder is hidden too, because on Linux the private runtime folder hides the user bus and its secret service.

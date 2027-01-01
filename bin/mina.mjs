@@ -28,7 +28,7 @@
 //   Exit status: 0 done, 1 refused or failed, 2 usage error. The agent's sandbox cannot write the policy file.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { hotCompactConfig } from '../extensions/handoff/policy.mjs';
 import { findMostRecentSession } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js';
 import * as sandbox from '../sandbox/sandbox.mjs';
@@ -112,6 +112,31 @@ export function protectStores(paths) {
       if (st.isDirectory() && st.uid === process.getuid() && st.mode & 0o077) chmodSync(real, 0o700);
     } catch { /* not the owner's folder, or not writable: leave it */ }
   }
+}
+
+// Transcripts (.jsonl) of sessions and subagents that nobody wrote to for 14 days go at each launch. A deleted session
+// cannot continue with --resume. Symbolic links are not followed, and other files stay.
+export const TRANSCRIPT_DAYS = 14;
+export const transcriptFolders = (env, home = homedir()) => {
+  const dir = env.PI_CODING_AGENT_DIR?.trim() || join(home, '.pi', 'agent');
+  return [join(dir, 'sessions'), join(dir, 'mina-subagents')];
+};
+export function pruneTranscripts(folders, { now = Date.now(), days = TRANSCRIPT_DAYS } = {}) {
+  const cutoff = now - days * 86_400_000;
+  let removed = 0;
+  const walk = (dir, depth) => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = join(dir, e.name);
+      if (e.isDirectory() && depth < 4) walk(p, depth + 1);
+      else if (e.isFile() && e.name.endsWith('.jsonl')) {
+        try { if (lstatSync(p).mtimeMs < cutoff) { unlinkSync(p); removed++; } } catch { /* next launch */ }
+      }
+    }
+  };
+  for (const f of folders) walk(f, 0);
+  return removed;
 }
 
 // The model this session starts on, and where it came from: --model provider/id (or --provider + --model) 'flag', else
@@ -574,7 +599,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const runEnv = { ...env, MINA: '1', MINA_MODE: p.mode ?? '', ...privacyEnv(p) };
   delete runEnv.MINA_SUBAGENTS; delete runEnv.MINA_SUBAGENT_SANDBOX;   // only as the launcher sets them below
   if (!p.passthrough) Object.assign(runEnv, layerEnv(p, env), { MINA_INSTANCE_ID: randomUUID() });
-  if (!p.dryRun) protectStores(privateStores(env));
+  if (!p.dryRun) { protectStores(privateStores(env)); pruneTranscripts(transcriptFolders(env)); }
   let command = [process.execPath, PI_CLI, ...p.args];
   let instance = null, workerDir = null;
   if (!p.passthrough && !p.sandbox && !p.dryRun) {

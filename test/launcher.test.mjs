@@ -2,12 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
-import { join } from 'node:path';
-import { plan, startingModel, resolveModel, researchEnv, layerEnv, tuningFor, privacyEnv, subagentNote, enabledBuiltins, PI_BUILTINS, REPO, privateStores, protectStores } from '../bin/mina.mjs';
+import { dirname, join } from 'node:path';
+import { plan, startingModel, resolveModel, researchEnv, layerEnv, tuningFor, privacyEnv, subagentNote, enabledBuiltins, PI_BUILTINS, REPO, privateStores, protectStores, transcriptFolders, pruneTranscripts } from '../bin/mina.mjs';
 import { readModelTuning, tuningPath, userModelsDir, REPO_MODELS_DIR } from '../lib/model-tuning.mjs';
 import { thresholds } from '../extensions/handoff/policy.mjs';
 import { bwrapAvailable } from '../sandbox/sandbox.mjs';
-import { chmodSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, lutimesSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { needsLauncher } from './capabilities.mjs';
 import { spawnSync } from 'node:child_process';
 
@@ -544,6 +544,9 @@ test('a real launch makes the stores private and deletes its worker home at exit
   const root = mkdtempSync(join(tmpdir(), 'mina-launch-stores-'));
   const cwd = join(root, 'project'), agentDir = join(root, 'agent'), state = join(root, 'state');
   mkdirSync(cwd); mkdirSync(agentDir, { mode: 0o755 }); chmodSync(agentDir, 0o755);
+  const oldTranscript = join(agentDir, 'sessions', '--p--', 'old.jsonl');
+  mkdirSync(dirname(oldTranscript), { recursive: true }); writeFileSync(oldTranscript, '{}\n');
+  utimesSync(oldTranscript, new Date(Date.now() - 20 * 86_400_000), new Date(Date.now() - 20 * 86_400_000));
   const env = { ...process.env, MINA_HOST: '0', PI_CODING_AGENT_DIR: agentDir, XDG_STATE_HOME: state,
     XDG_CACHE_HOME: join(root, 'cache'), XDG_DATA_HOME: join(root, 'data') };
   try {
@@ -553,5 +556,28 @@ test('a real launch makes the stores private and deletes its worker home at exit
     const names = readdirSync(join(state, 'mina', 'instances'));
     assert.equal(names.filter((n) => n.endsWith('.json')).length, 1);
     assert.deepEqual(names.filter((n) => n.endsWith('.home')), []);
+    assert.equal(existsSync(oldTranscript), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('transcripts older than 14 days are deleted; newer ones, other files, and symbolic links stay', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mina-prune-'));
+  const agentDir = join(root, 'agent'), sessions = join(agentDir, 'sessions', '--proj--'), children = join(agentDir, 'mina-subagents');
+  const outside = join(root, 'outside');
+  for (const d of [sessions, children, outside]) mkdirSync(d, { recursive: true });
+  const day = 86_400_000, now = Date.now();
+  const file = (p, age) => { writeFileSync(p, '{}\n'); utimesSync(p, new Date(now - age), new Date(now - age)); return p; };
+  const oldSession = file(join(sessions, 'a.jsonl'), 15 * day), newSession = file(join(sessions, 'b.jsonl'), 13 * day);
+  const oldChild = file(join(children, 'c.jsonl'), 30 * day), oldOther = file(join(children, 'notes.txt'), 30 * day);
+  const target = file(join(outside, 'kept.jsonl'), 30 * day);
+  symlinkSync(target, join(sessions, 'link.jsonl'));
+  lutimesSync(join(sessions, 'link.jsonl'), new Date(now - 30 * day), new Date(now - 30 * day));   // an old link: still not deleted
+  symlinkSync(outside, join(agentDir, 'sessions', 'linked-dir'));
+  try {
+    const removed = pruneTranscripts(transcriptFolders({ PI_CODING_AGENT_DIR: agentDir }), { now });
+    assert.equal(removed, 2);
+    for (const p of [oldSession, oldChild]) assert.equal(existsSync(p), false, p);
+    for (const p of [newSession, oldOther, target, join(sessions, 'link.jsonl')]) assert.equal(existsSync(p), true, p);
+    assert.equal(pruneTranscripts([join(root, 'missing')], { now }), 0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

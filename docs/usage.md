@@ -719,7 +719,7 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 | `$PI_RESEARCH_KEYS_DIR`, `<mina>/keys/`, or `~/.config/mina/keys/` | Research keys ([keys and services](#keys-and-services)) |
 | `~/.config/mina/models/` | Your own tuning files ([models](models.md#tuning-files)) |
 | `~/.claude/`, `~/.claude.json` | The default Claude Code login, for `claude-sdk` models |
-| `~/.pi/agent/sessions/`, `~/.pi/agent/mina-subagents/` | The transcripts of the sessions and of the subagents, word for word. Pi writes its crash log `pi-tui-crash.log` to `~/.pi/agent/`. |
+| `~/.pi/agent/sessions/`, `~/.pi/agent/mina-subagents/` | The transcripts of the sessions and of the subagents, word for word. Mina deletes a transcript after 14 days without change. Pi writes its crash log `pi-tui-crash.log` to `~/.pi/agent/`. |
 | `~/.cache/mina/metrics.jsonl` | Local measurements of compactions, handoffs, and sessions |
 | `~/.cache/mina/code-search/` | The private copies of the code files and the indexes of `code_search`. Mina deletes each at the end of its session. |
 | `~/.cache/mina/literature/`, `~/.cache/mina/mcp/` | The literature cache, and the homes and connection logs of the literature servers |
@@ -734,13 +734,8 @@ Git keeps the files in `.mina/` that it tracked before.
 
 At each launch, Mina gives mode 0700 to `~/.pi/agent/`, `~/.cache/mina/`, `~/.local/state/mina/`, and `~/.local/share/mina/`.
 Thus other users cannot read the transcripts and the caches in these folders.
-Mina does not delete transcripts. To delete the transcripts that are older than 90 days, use this command:
-
-```bash
-find ~/.pi/agent/sessions ~/.pi/agent/mina-subagents -name '*.jsonl' -mtime +90 -delete
-```
-
-A session that you delete this way cannot continue with `--resume`.
+At each launch, Mina also deletes the transcripts (`.jsonl` files) in `~/.pi/agent/sessions/` and `~/.pi/agent/mina-subagents/` that did not change for 14 days.
+A deleted session cannot continue with `--resume`. To keep a transcript, copy it to another folder.
 
 ## Problems
 

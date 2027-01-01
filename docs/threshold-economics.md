@@ -61,4 +61,4 @@ Cheaper output makes cached re-reads matter more for `gpt-6.1-sol`, so its cheap
 
 The weights inside the subscription windows are inferred, not documented. The model leaves out latency and long-context quality.
 It also assumes that the hot compaction summary misses the cache. Rerun the simulation with new measurements when the workload changes.
-`~/.cache/mina/metrics.jsonl` records compactions, handoffs and session baselines; transcripts record per-request token usage.
+`~/.cache/mina/metrics.jsonl` records compactions, handoffs and session baselines; transcripts record per-request token usage. Mina deletes a transcript after 14 days without change, so a measurement from transcripts covers at most 14 days.

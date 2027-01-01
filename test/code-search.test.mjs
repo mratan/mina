@@ -1,6 +1,6 @@
 // code_search (extensions/code-search): the snapshot policy in the file worker, the private staging copy and index, the
 // asgrep worker's mounts, the result format, and a real offline asgrep worker.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, symlinkSync, readdirSync, utimesSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -15,7 +15,16 @@ import { layers } from '../bin/mina.mjs';
 import { needsSandbox } from './capabilities.mjs';
 import { fixture, fauxAssistantMessage, fauxToolCall } from './delegates-fixture.mjs';
 
-const tmp = (name) => mkdtempSync(join(tmpdir(), `mina-cs-${name}-`));
+// Each temporary folder of this file, deleted when the file ends, also after a failed test.
+const scratchDirs = [];
+function scratch(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratchDirs.push(dir);
+  return dir;
+}
+after(() => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); });
+
+const tmp = (name) => scratch(`mina-cs-${name}-`);
 const realAsgrep = needsSandbox || (MACOS ? 'code_search is Linux-only' : false) || (asgrepSource() && existsSync(asgrepSource()) ? false : 'asgrep is not installed');
 
 // The file worker run directly (no bwrap): the snapshot action with the controller's policy.

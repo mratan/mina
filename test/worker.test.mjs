@@ -319,15 +319,20 @@ test('the real read tool preserves image bytes through worker operations', { ski
 test('truncated model bash output remains readable from a later worker and persists outside temporary storage', { skip: needsSandbox }, async () => {
   const f = fixture(), outputs = mkdtempSync(join(tmpdir(), 'mina-command-output-'));
   f.env.MINA_WORKER_OUTPUTS = outputs;
+  let spill;
   try {
     const bash = createSandboxTools(f).find((t) => t.name === 'bash');
-    const out = await bash.execute('large', { command: "head -c 60000 /dev/zero | tr '\\0' x; printf '\\nTHE_END'" });
+    const out = await bash.execute('large', { command: "head -c 60000 /dev/zero | tr '\\0' x; printf '\\nTHE_END'" }, undefined,
+      (partial) => { spill = partial.details?.fullOutputPath ?? spill; }); // Pi's own spill file, which Mina copies
     assert.ok(out.details.fullOutputPath);
     const bytes = await runFileOperation('read', { path: out.details.fullOutputPath }, f);
     assert.ok(bytes.toString().endsWith('THE_END'));
     assert.ok(out.details.retainedOutput.startsWith(outputs));
     assert.equal(readFileSync(out.details.retainedOutput).length, bytes.length);
-  } finally { rmSync(f.cwd, { recursive: true }); rmSync(outputs, { recursive: true }); }
+  } finally {
+    rmSync(f.cwd, { recursive: true }); rmSync(outputs, { recursive: true });
+    if (spill) rmSync(spill, { force: true });
+  }
 });
 
 test('the default command limit: 120 s, MINA_COMMAND_TIMEOUT_S changes it, an invalid value refuses', () => {

@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { utimesSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { utimesSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -10,8 +10,17 @@ import { createMinaGoal, DRY_RUN_TIMEOUT_MS } from '../extensions/goal/mina-goal
 import { observeWorkload, liveWorkload, toolEffect, nextStall, gitSnapshot } from '../extensions/goal/stall.mjs';
 import { MACOS } from '../sandbox/sandbox.mjs';
 
+// Each temporary folder of this file, deleted when the file ends, also after a failed test.
+const scratchDirs = [];
+function scratch(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratchDirs.push(dir);
+  return dir;
+}
+after(() => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); });
+
 test('protected planning requests check registration instead of falsely reporting unaccepted scripts as tampered', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-minimal-planning-'));
+  const cwd = scratch('mina-minimal-planning-');
   const f = fakePi();
   const ctx = { cwd, hasUI: false };
   await f.commands.goal.handler('build it --protect-checks', ctx);
@@ -23,7 +32,7 @@ test('protected planning requests check registration instead of falsely reportin
 });
 
 test('a passing goal completes without numerical paperwork', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-minimal-goal-'));
+  const cwd = scratch('mina-minimal-goal-');
   const f = fakePi({ execCodes: [0] });
   const ctx = { cwd, hasUI: false };
   await f.commands.goal.handler('add a command-line option --check "true" --no-research', ctx);
@@ -33,7 +42,7 @@ test('a passing goal completes without numerical paperwork', async () => {
 });
 
 test('reasoning does not automatically capture or steer doubts', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-minimal-doubt-'));
+  const cwd = scratch('mina-minimal-doubt-');
   const f = fakePi();
   const ctx = { cwd, hasUI: false };
   await f.commands.goal.handler('build it --check "true"', ctx);
@@ -50,7 +59,7 @@ test('reasoning does not automatically capture or steer doubts', async () => {
 });
 
 test('completion makes no automatic reviewer model calls even with old tuning enabled', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-minimal-review-'));
+  const cwd = scratch('mina-minimal-review-');
   let calls = 0;
   const f = fakePi({ tuning: { requirement_review: { enabled: true }, doubt_critic: { enabled: true } } });
   const ctx = { cwd, hasUI: false, model: { provider: 'test', id: 'test' }, modelRegistry: {
@@ -127,7 +136,7 @@ test('explicit protection retains planning approval and old contracts do not bec
 });
 
 test('legacy active goals warn and refuse completion after the protected hash guard', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-minimal-legacy-'));
+  const cwd = scratch('mina-minimal-legacy-');
   mkdirSync(join(cwd, '.mina/checks'), { recursive: true });
   const script = join(cwd, '.mina/checks/test.sh');
   writeFileSync(script, 'exit 0\n');
@@ -269,7 +278,7 @@ test('.mina paths and edited check lines', () => {
 });
 
 // A fresh project folder for goal integration tests.
-const project = (cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'))) => {
+const project = (cwd = scratch('mina-goal-')) => {
   mkdirSync(join(cwd, '.mina'), { recursive: true });
   return cwd;
 };
@@ -298,7 +307,7 @@ function fakePi({ execCodes = [], execResults = [], syntaxBad = [], dryRuns = []
 }
 
 test("a new /goal moves the previous goal's working files to .mina/archive/, keeping briefs/; the agent is told where", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   mkdirSync(join(cwd, '.mina', 'checks'), { recursive: true }); mkdirSync(join(cwd, '.mina', 'briefs'));
   for (const n of ['doubts.md', 'numbers.md', 'plan.md', 'provenance.md', 'reverify.py']) writeFileSync(join(cwd, '.mina', n), 'old');
   writeFileSync(join(cwd, '.mina', 'checks', 'check_a.py'), 'old'); writeFileSync(join(cwd, '.mina', 'briefs', 'b.md'), 'ledger');
@@ -314,7 +323,7 @@ test("a new /goal moves the previous goal's working files to .mina/archive/, kee
 test('an objective that is a path to a file: mina gives the agent the file text, and keeps the path for pi-goal', async () => {
   // A test run: a 5,719-character prompt exceeded pi-goal's 4,000-character limit, whose error says to put long
   // instructions in a file; the objective became "~/mina-goals/long-objective.md".
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   writeFileSync(join(cwd, 'goal.md'), 'Third pass. Find the best strategy.\nKill ideas quickly.\n');
   const f = fakePi();
   await f.commands.goal.handler('goal.md --protect-checks', { cwd, hasUI: false });
@@ -354,7 +363,7 @@ test('a native /goal edit updates the Mina contract without replacing it or appr
 });
 
 test('a first /goal in a fresh project archives nothing', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   const f = fakePi();
   await f.commands.goal.handler('build it --protect-checks', { cwd, hasUI: false });
   assert.ok(!existsSync(join(cwd, '.mina', 'archive')));
@@ -495,7 +504,7 @@ test('a replacement-script amendment is not refused because the obsolete script 
 });
 
 test('check files are frozen at acceptance: edits refused, a changed file refuses completion', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   mkdirSync(join(cwd, '.mina', 'checks'), { recursive: true });
   writeFileSync(join(cwd, '.mina', 'checks', 'r1.sh'), 'test -f out.txt\n');
   const f = fakePi();
@@ -521,7 +530,7 @@ test('the user can add, withdraw and edit checks', async () => {
 
 test('a check that names a script not yet written is sent back before acceptance', async () => {
   assert.deepEqual(checkScriptsIn('bash .mina/checks/b.sh && python3 ./.mina/checks/sub/c.py'), ['.mina/checks/b.sh', '.mina/checks/sub/c.py']);
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   const f = fakePi();
   await f.commands.goal.handler('s --protect-checks', { cwd, hasUI: false });
   const proposal = { restated_objective: 's', checks: [{ command: 'bash .mina/checks/b.sh', proves: 'x' }] };
@@ -532,7 +541,7 @@ test('a check that names a script not yet written is sent back before acceptance
 });
 
 test('an amendment can replace a frozen check script, written only after the user accepts', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   mkdirSync(join(cwd, '.mina', 'checks'), { recursive: true });
   writeFileSync(join(cwd, '.mina', 'checks', 'r1.sh'), 'cd .. && test -f x\n');
   const f = fakePi();
@@ -592,7 +601,7 @@ test('proposal helpers: unused scripts, proposal-time verdicts, the summary the 
 });
 
 test('a proposal runs each check once, shows the user the runs, uncovered requirements and old scripts, and offers the scripts to read', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const dir = scratch('mina-goal-');
   mkdirSync(join(dir, '.mina', 'checks'), { recursive: true });
   writeFileSync(join(dir, '.mina', 'checks', 'old_goal.py'), 'print(1)\n');
   const f = fakePi({ dryRuns: [{ code: 0, killed: false, stdout: 'OK', stderr: '' }] });
@@ -614,7 +623,7 @@ test('a proposal runs each check once, shows the user the runs, uncovered requir
 test('missing setup goes back to the agent while runtime exceptions reach proposal review as observed failures', async () => {
   // A test run: "python3 .mina/checks/check_outputs.py" crashed with
   // ModuleNotFoundError (pandas is in ./.venv); the user accepted it among two "fails as expected" lines.
-  const dir = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const dir = scratch('mina-goal-');
   const crash = { code: 1, killed: false, stdout: '', stderr: 'Traceback (most recent call last):\n  File "x.py", line 1\nModuleNotFoundError: No module named \'pandas\'' };
   const f = fakePi({ dryRuns: [crash] });
   await f.commands.goal.handler('build it --protect-checks', { cwd: dir, hasUI: false });
@@ -635,7 +644,7 @@ test('missing setup goes back to the agent while runtime exceptions reach propos
 });
 
 test('replacement checks are run too before the user decides, and an environment crash goes back to the agent', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const dir = scratch('mina-goal-');
   const f = fakePi({ dryRuns: [{ code: 1, killed: false, stdout: 'FAIL: not done', stderr: '' }, { code: 127, killed: false, stdout: '', stderr: 'bash: line 1: ./venv/bin/python: No such file or directory' }] });
   await f.commands.goal.handler('build it --protect-checks', { cwd: dir, hasUI: false });
   const ok = { select: async () => 'Accept', editor: async () => '', notify: () => {} };
@@ -650,7 +659,7 @@ test('replacement checks are run too before the user decides, and an environment
 test('a long check proposal keeps a short dialog; the full proposal opens in a scrollable view (IV-1b, 2026-10-17)', async () => {
   // The whole summary (checks, requirement map, uncovered items) was the selection title, which does not scroll:
   // the user saw nothing and could not choose.
-  const dir = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const dir = scratch('mina-goal-');
   const f = fakePi({ dryRuns: [{ code: 1, killed: false, stdout: 'FAIL: receipts missing', stderr: '' }, { code: 1, killed: false, stdout: 'FAIL: no timing', stderr: '' }] });
   await f.commands.goal.handler('execute the long phase --protect-checks', { cwd: dir, hasUI: false });
   const requirements = Array.from({ length: 12 }, (_, i) => ({ requirement: `requirement ${i} ` + 'detail '.repeat(20), enforced_by: `K${i % 3}` }));
@@ -674,7 +683,7 @@ test('a long check proposal keeps a short dialog; the full proposal opens in a s
 test('a check change nobody answers is queued: the agent keeps working, completion waits, the user decides with /goal amendment', async () => {
   // A test run: twice the agent worked around a broken frozen check (R3 crashed; R2 passed wrong outputs)
   // instead of asking for a fix, because the dialog would have blocked it until the user came back.
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   mkdirSync(join(cwd, '.mina', 'checks'), { recursive: true });
   writeFileSync(join(cwd, '.mina', 'checks', 'r1.sh'), 'exit 1  # buggy\n');
   const f = fakePi({ amendWaitMs: 30 });
@@ -700,7 +709,7 @@ test('a check change nobody answers is queued: the agent keeps working, completi
 });
 
 test('without an interactive user a check change is queued at once; keeping the current checks clears it and tells the agent', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   const f = fakePi();
   await f.commands.goal.handler('t --protect-checks', { cwd, hasUI: false });
   await f.tools.mina_propose_checks.execute('id', { restated_objective: 't', checks: [{ command: 'true', proves: 'x' }] }, null, null, { hasUI: false, cwd });
@@ -713,7 +722,7 @@ test('without an interactive user a check change is queued at once; keeping the 
 });
 
 test('a proposal maps each requirement of the objective to the check that enforces it, and the user sees the map', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   const f = fakePi();
   await f.commands.goal.handler('beat the baseline on both test sets --protect-checks', { cwd, hasUI: false });
   const shown = []; let picks = 0;
@@ -751,7 +760,7 @@ test('the user can send a proposal back with feedback; nothing is settled; closi
 });
 
 test('an amendment can come from a draft file: written by the agent, copied in only when the user accepts', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   mkdirSync(join(cwd, '.mina', 'checks'), { recursive: true });
   writeFileSync(join(cwd, '.mina', 'checks', 'r1.py'), 'old\n');
   const f = fakePi();
@@ -792,7 +801,7 @@ test('mina_checks: one line per check with the reason, saved for the packet', as
 });
 
 test('/goal reopen: a completed goal becomes active again with its checks, and the agent is told why', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   const f = fakePi();
   await f.commands.goal.handler('build it --protect-checks', { cwd, hasUI: false });
   await f.tools.mina_propose_checks.execute('id', { restated_objective: 'b', checks: [{ command: 'true', proves: 'x' }] }, null, null, { hasUI: false, cwd });
@@ -817,7 +826,7 @@ test('/goal reopen: a completed goal becomes active again with its checks, and t
 });
 
 test('checks-only completion does not impose an mtime provenance gate', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   const f = fakePi();
   await f.commands.goal.handler('build it --protect-checks', { cwd, hasUI: false });
   await f.tools.mina_propose_checks.execute('id', { restated_objective: 'b', checks: [{ command: 'true', proves: 'x' }] }, null, null, { hasUI: false, cwd });
@@ -834,7 +843,7 @@ test('checks-only completion does not impose an mtime provenance gate', async ()
 test('checks-only completion neither gates outliers nor rewrites numerical notes', async () => {
   const doc = ['# Results', 'Throughput 410 req/s, 395 req/s, 402 req/s and 388 req/s on the four runs.',
     'One outlier: 4.1 req/s (the debug build).', 'See doi:10.1000/example and 2016 data.'].join('\n');
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-goal-'));
+  const cwd = scratch('mina-goal-');
   const f = fakePi();
   await f.commands.goal.handler('build it --protect-checks', { cwd, hasUI: false });
   writeFileSync(join(cwd, 'RESULTS.md'), doc);                                       // a deliverable changed during the goal
@@ -1239,7 +1248,7 @@ test('no-effect guard helpers: a workload seen to end, liveness bounded by the b
 });
 
 test('git snapshot: HEAD and the set of changed paths count, appends to an already-changed tracked file do not', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-stall-git-'));
+  const cwd = scratch('mina-stall-git-');
   const git = (...a) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd, encoding: 'utf8' });
   git('init', '-q'); writeFileSync(join(cwd, 'log.jsonl'), '1\n'); git('add', '.'); git('commit', '-qm', 'a');
   const exec = async (cmd, args, opts) => { const r = spawnSync(cmd, args, { cwd: opts.cwd, encoding: 'utf8' }); return { code: r.status, stdout: r.stdout }; };
@@ -1251,7 +1260,7 @@ test('git snapshot: HEAD and the set of changed paths count, appends to an alrea
   assert.equal(await gitSnapshot(exec, cwd), s1);
   git('commit', '-qam', 'b');                                                                // a commit is an effect
   assert.notEqual(await gitSnapshot(exec, cwd), s1);
-  assert.equal(await gitSnapshot(exec, mkdtempSync(join(tmpdir(), 'mina-stall-nogit-'))), null);
+  assert.equal(await gitSnapshot(exec, scratch('mina-stall-nogit-')), null);
 });
 
 test('the no-effect guard pauses a goal after automatic runs that change nothing; effects, live waits and the user do not count', async () => {

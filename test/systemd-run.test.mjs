@@ -1,12 +1,21 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { noExpandArgs, systemdRunVersion } from '../lib/systemd-run.mjs';
 
+// Each temporary folder of this file, deleted when the file ends, also after a failed test.
+const scratchDirs = [];
+function scratch(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratchDirs.push(dir);
+  return dir;
+}
+after(() => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); });
+
 const fakeRun = (versionLine) => {
-  const bin = join(mkdtempSync(join(tmpdir(), 'mina-systemd-run-')), 'systemd-run');
+  const bin = join(scratch('mina-systemd-run-'), 'systemd-run');
   writeFileSync(bin, `#!/bin/sh\n${versionLine === null ? 'exit 1' : `printf '%s\\n' '${versionLine}' '+PAM +AUDIT'`}\n`, { mode: 0o755 });
   return bin;
 };

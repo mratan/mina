@@ -2,10 +2,22 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { createAssistantMessageEventStream, fauxProvider } from '@earendil-works/pi-ai';
 import repetitionGuard from '../extensions/repetition-guard/index.js';
+
+// Each temporary folder of this file, deleted when the file ends, also after a failed test.
+const scratchDirs = [];
+function scratch(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratchDirs.push(dir);
+  return dir;
+}
+const removeScratch = () => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); };
+after(removeScratch);
+// Pi's ModelRuntime may write auth.json and models-store.json after the last test and so create the folder again.
+process.on('exit', removeScratch);
 
 const usage = { input: 3, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 5,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -41,7 +53,7 @@ function response(model, signal, { field = 'text', parts = [], tool, hang = fals
 }
 
 async function fixture(replies, run) {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-repetition-'));
+  const cwd = scratch('mina-repetition-');
   const calls = [], tools = [];
   const faux = fauxProvider();
   const events = [];

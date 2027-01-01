@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,8 +9,17 @@ import { thresholds, tuningForModel, poolBudget, poolCap, poolThresholds, spawnF
 import { lineage, search, readEntry } from '../extensions/handoff/recall.mjs';
 import { installUsageResume } from '../extensions/goal/usage-resume.mjs';
 import minaHost from '../extensions/host/index.js';
-process.env.MINA_METRICS_FILE = join(mkdtempSync(join(tmpdir(), 'mina-metrics-')), 'metrics.jsonl'); // tests never write the real file
 import minaHandoff, { MARKER, REMIND_EVERY, RESUME_REQUEST, fallbackSummary, IN_PLACE, PACKET_ENTRY, IN_PLACE_SUMMARY, RESUME_IN_PLACE, sinceLastReset } from '../extensions/handoff/index.js';
+
+// Each temporary folder of this file, deleted when the file ends, also after a failed test.
+const scratchDirs = [];
+function scratch(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratchDirs.push(dir);
+  return dir;
+}
+after(() => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); });
+process.env.MINA_METRICS_FILE = join(scratch('mina-metrics-'), 'metrics.jsonl'); // tests never write the real file
 
 test('thresholds: tuning values, else 40% / 60% of the window, capped at 250K / 350K (usage economics, 2026-10-17)', () => {
   assert.deepEqual(thresholds({ compact_at_tokens: 60000, handoff_at_tokens: 90000 }, 131072), { compactAt: 60000, handoffAt: 90000, maxCompactions: 2 });
@@ -75,7 +84,7 @@ function sessionFile(dir, name, parent, entries) {
 }
 
 test('recall searches the current session and its parents, and reads an entry', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-recall-'));
+  const dir = scratch('mina-recall-');
   const a = sessionFile(dir, 'a.jsonl', null, [{ type: 'message', id: 'e1', message: { role: 'assistant', content: [{ type: 'text', text: 'the magic number is 4242' }] } }]);
   const b = sessionFile(dir, 'b.jsonl', a, [{ type: 'message', id: 'e2', message: { role: 'user', content: 'continue' } }]);
   const s = lineage(b);
@@ -153,7 +162,7 @@ test('handoff carries native receipts and recorded check results without executi
 });
 
 test('handoff continues the edited file objective, not the old Mina mirror, with the same checks and operator ledger', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-handoff-edit-'));
+  const cwd = scratch('mina-handoff-edit-');
   writeFileSync(join(cwd, 'new.md'), 'Edited objective');
   const f = fake({ file: '/s/old.jsonl', branch: [
     { type: 'custom', customType: 'mina-goal', data: { id: 'g', status: 'active', objective: 'old.md', objective_file: join(cwd, 'old.md'),
@@ -201,7 +210,7 @@ test('handoff and reopen carry the edited goal through quota and surface a broke
   assert.deepEqual(nextSent, [], 'handoff must not restart a parked goal or replay work');
 
   // Reopen the successor's transcript and deliver the completion that the independent broker retained.
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-quota-'));
+  const cwd = scratch('mina-quota-');
   const socket = join(cwd, 'sock'), grant = join(cwd, 'grant');
   writeFileSync(grant, 'test-grant\n');
   const alarm = { id: 'a42', label: 'job j42', at: Date.now() / 1000, message: 'Completed; inspect job j42' };
@@ -264,7 +273,7 @@ test('handoff does not attach the previous native run to a newer Mina contract',
 });
 
 test('handoff refuses to rerun changed protected scripts instead of carrying a misleading pass', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-handoff-check-'));
+  const cwd = scratch('mina-handoff-check-');
   mkdirSync(join(cwd, '.mina', 'checks'), { recursive: true });
   writeFileSync(join(cwd, '.mina', 'checks', 'r.sh'), 'exit 0');
   const goal = { id: 'g', objective: 'build', status: 'active', checks: [{ id: 'R1', command: 'bash .mina/checks/r.sh' }], frozen: { '.mina/checks/r.sh': 'accepted-old-hash' } };
@@ -551,7 +560,7 @@ function fakeChild({ id = 'a1', tokens = 5000, turns = 3, type = 'delegate', des
 
 test('subagent status: limits from the agent file, warnings at 80%', async () => {
   const { maxTurnsFor, childStatus, nearLimits, describeChild, warningText, limitsText, reserveUnits } = await import('../extensions/handoff/subagents.mjs');
-  const dir = mkdtempSync(join(tmpdir(), 'mina-agents-'));
+  const dir = scratch('mina-agents-');
   writeFileSync(join(dir, 'delegate.md'), '---\nname: delegate\nmax_turns: 40\n---\nbody\n');
   const { mkdirSync } = await import('node:fs');
   mkdirSync(join(dir, 'agents'));
@@ -648,7 +657,7 @@ test('the packet lists the subagents that finished in the earlier session, also 
 
 test('the packet and post-compaction restatement preserve the plan and recorded check status', async () => {
   const { mkdirSync } = await import('node:fs');
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-plan-'));
+  const cwd = scratch('mina-plan-');
   mkdirSync(join(cwd, '.mina'));
   writeFileSync(join(cwd, '.mina', 'plan.md'), '- [x] carry family\n- [ ] build results/series/all_series.csv (run_all.py --series)\n');
   const goal = { objective: 'build it', status: 'active', checks: [{ id: 'R1', command: 'python r1.py' }], lastStatus: { at: 'old', lines: ['R1: FAIL - old'] } };
@@ -669,7 +678,7 @@ test('the packet and post-compaction restatement preserve the plan and recorded 
 test('a read-only subagent is described as such at launch: it returns its result, the main agent saves it', async () => {
   const { toolsFor, canWrite, limitsText } = await import('../extensions/handoff/subagents.mjs');
   const { mkdirSync } = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'mina-agents-'));
+  const dir = scratch('mina-agents-');
   mkdirSync(join(dir, 'agents'));
   writeFileSync(join(dir, 'agents', 'independent.md'), '---\nname: independent\ntools: read, grep, find, ls\n---\nbody\n');
   writeFileSync(join(dir, 'agents', 'delegate.md'), '---\nname: delegate\ntools: read, bash, edit, write\nmax_turns: 40\n---\n');
@@ -685,7 +694,7 @@ test('a read-only subagent is described as such at launch: it returns its result
 
 test('context continuity carries open questions without reinstating retired doubt gates', async () => {
   const { mkdirSync } = await import('node:fs');
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-doubts-'));
+  const cwd = scratch('mina-doubts-');
   mkdirSync(join(cwd, '.mina'));
   writeFileSync(join(cwd, '.mina', 'doubts.md'), '# Doubts\n\n- [ ] D4 (t): "a latency of -11.29 ms is implausible"\n- [x] D5 (t): "retry rate 26%/min is too high"\n  not a result: backoff added in src/client.py\n');
   const goal = { objective: 'build it', status: 'active', checks: [{ id: 'R1', command: 'x' }] };
@@ -998,7 +1007,7 @@ test('a conflict goes to the user, whose answer is logged and decides; without a
 
 test('the ledger mirror: written to .mina/operator-ledger.md for a goal; an outside edit is set aside and reported, never read back', async () => {
   const { readFileSync, readdirSync } = await import('node:fs');
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-ledger-'));
+  const cwd = scratch('mina-ledger-');
   const f = fake({ tokens: 30_000, file: '/s/a.jsonl', branch: [{ type: 'custom', customType: 'mina-goal', data: { id: 'g1', status: 'active', objective: 'a' } }] });
   const notes = [];
   Object.assign(f.ctx, { cwd, hasUI: true, ui: { notify: (t, l) => notes.push([t, l]) } });

@@ -451,13 +451,14 @@ test('approval: the model cannot pass one; the user confirms, and only then is i
   const pi = fakePi();
   minaHost(pi, { env: { MINA_HOST_SOCKET: b.socket, MINA_HOST_GRANT_FILE: b.grantFile }, pollMs: 60_000 });
   const tool = pi.tools.mina_host;
-  const noUi = await tool.execute('1', { action: 'service_restart', service: 'x', approval: { granted: true } }, null, null, { hasUI: false, cwd: tmpdir() });
+  const cwd = scratch('mina-host-approval-'); // the refresh after the restart writes .mina/host-capabilities.json here
+  const noUi = await tool.execute('1', { action: 'service_restart', service: 'x', approval: { granted: true } }, null, null, { hasUI: false, cwd });
   assert.equal(noUi.isError, true);
   assert.match(noUi.content[0].text, /No one can confirm/);
   assert.ok(b.seen.filter((r) => r.action === 'service_restart').every((r) => !r.args.approval), 'the model\'s approval was dropped');
   let asked = null;
   const yes = await tool.execute('2', { action: 'service_restart', service: 'x' }, null, null,
-    { hasUI: true, cwd: tmpdir(), ui: { confirm: async (_t, p) => { asked = p; return true; } } });
+    { hasUI: true, cwd, ui: { confirm: async (_t, p) => { asked = p; return true; } } });
   assert.equal(asked, 'Restart x?');
   assert.equal(yes.isError, false);
   assert.equal(b.seen.filter((r) => r.action === 'service_restart').at(-1).args.approval.by, 'user');

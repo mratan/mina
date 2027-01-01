@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,11 +7,23 @@ import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import minaHandoff from '../extensions/handoff/index.js';
 
+// Each temporary folder of this file, deleted when the file ends, also after a failed test.
+const scratchDirs = [];
+function scratch(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratchDirs.push(dir);
+  return dir;
+}
+const removeScratch = () => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); };
+after(removeScratch);
+// Pi's ModelRuntime may write auth.json and models-store.json after the last test and so create the folder again.
+process.on('exit', removeScratch);
+
 const nextStep = 'Inspect the existing receipt for j42 before submitting anything.';
 const oldStep = 'Start a new job for the earlier approach.';
 
 test('pinned Pi restores the latest continuation selection from disk without a provider call at startup', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'mina-continuation-reopen-'));
+  const root = scratch('mina-continuation-reopen-');
   const cwd = join(root, 'project'), agentDir = join(root, 'agent'), sessions = join(root, 'sessions');
   for (const path of [cwd, agentDir, sessions]) mkdirSync(path);
   const sm = SessionManager.create(cwd, sessions);

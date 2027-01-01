@@ -1,11 +1,20 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { oneDialog, serialUi } from '../lib/dialog-lock.mjs';
 import minaSandbox from '../extensions/sandbox/index.js';
 import { createMinaGoal } from '../extensions/goal/mina-goal.mjs';
+
+// Each temporary folder of this file, deleted when the file ends, also after a failed test.
+const scratchDirs = [];
+function scratch(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratchDirs.push(dir);
+  return dir;
+}
+after(() => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -83,8 +92,8 @@ test('serialUi: dialog methods take the lock; everything else passes through', a
 });
 
 test('extensions share the lock: a sandbox request, a question to the user and /goal from pi-goal never open two dialogs', { timeout: 5000 }, async () => {
-  const project = mkdtempSync(join(tmpdir(), 'mina-dialog-project-'));
-  const data = mkdtempSync(join(tmpdir(), 'mina-dialog-data-'));
+  const project = scratch('mina-dialog-project-');
+  const data = scratch('mina-dialog-data-');
   const env = { MINA_SANDBOX: '1', MINA_SANDBOX_PROJECT: project, MINA_SANDBOX_WRITE: JSON.stringify([project]), MINA_SANDBOX_READ: '[]',
     MINA_SANDBOX_HIDE: '[]', MINA_SANDBOX_NET: 'offline', MINA_SANDBOX_PRIVATE: '[]', MINA_INSTANCE_ID: `dialog-${project}` };
   const tools = {}, commands = {};

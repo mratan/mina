@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
@@ -9,11 +9,20 @@ import { REPO } from '../bin/mina.mjs';
 import { needsSystemd } from './capabilities.mjs';
 import { MACOS } from '../sandbox/sandbox.mjs';
 
+// Each temporary folder of this file, deleted when the file ends, also after a failed test.
+const scratchDirs = [];
+function scratch(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratchDirs.push(dir);
+  return dir;
+}
+after(() => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); });
+
 const run = (command, options = {}) => new Promise((resolve) => execFile(command[0], command.slice(1), options,
   (error, stdout, stderr) => resolve({ error, stdout, stderr })));
 
 test('mina status discovers instance IDs without startup diagnostics', { skip: needsSystemd }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-status-'));
+  const dir = scratch('mina-status-');
   const env = { ...process.env, XDG_STATE_HOME: dir };
   const record = createInstance({ cwd: dir, stateDir: instanceDirectory(env) });
   const out = await run([process.execPath, join(REPO, 'bin/mina.mjs'), 'status'], { env });
@@ -26,7 +35,7 @@ test('mina status discovers instance IDs without startup diagnostics', { skip: n
 });
 
 test('an instance keeps a protected identity and validated limits, with no default wall-clock deadline', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-instance-'));
+  const dir = scratch('mina-instance-');
   const instance = createInstance({ cwd: dir, stateDir: join(dir, 'state') });
   assert.match(instance.id, /^[a-f0-9-]{36}$/);
   assert.equal(instance.unit, MACOS ? `com.mina.instance.${instance.id}` : `mina-${instance.id}.scope`); // macOS: a launchd job label
@@ -42,7 +51,7 @@ test('an instance keeps a protected identity and validated limits, with no defau
 });
 
 test('a real instance deadline stops only its owned scope', { skip: needsSystemd }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-instance-deadline-'));
+  const dir = scratch('mina-instance-deadline-');
   const instance = createInstance({ cwd: dir, stateDir: join(dir, 'state'), limits: {
     maxWallS: 1, memoryBytes: 128 * 1024 ** 2, maxProcesses: 32, cpuPercent: 100,
   } });
@@ -57,7 +66,7 @@ test('a real instance deadline stops only its owned scope', { skip: needsSystemd
 });
 
 test('an OOM kill inside the instance kills only the largest process, not the whole scope', { skip: needsSystemd }, async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-instance-oom-'));
+  const dir = scratch('mina-instance-oom-');
   const instance = createInstance({ cwd: dir, stateDir: join(dir, 'state'), limits: {
     maxWallS: 60, memoryBytes: 128 * 1024 ** 2, maxProcesses: 32, cpuPercent: 100,
   } });
@@ -74,7 +83,7 @@ test('an OOM kill inside the instance kills only the largest process, not the wh
 });
 
 test('explicit stop verifies its cgroup is empty, including detached descendants', { skip: needsSystemd }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-instance-stop-'));
+  const dir = scratch('mina-instance-stop-');
   const instance = createInstance({ cwd: dir, stateDir: join(dir, 'state'), limits: {
     maxWallS: 20, memoryBytes: 128 * 1024 ** 2, maxProcesses: 32, cpuPercent: 100,
   } });
@@ -96,7 +105,7 @@ test('explicit stop verifies its cgroup is empty, including detached descendants
 });
 
 test('a worker home goes when its instance is gone; a live, new, or unverified instance keeps it', () => {
-  const stateDir = join(mkdtempSync(join(tmpdir(), 'mina-homes-')), 'state');
+  const stateDir = join(scratch('mina-homes-'), 'state');
   const make = (extra = {}) => writeInstance(createInstance({ cwd: stateDir, stateDir }), extra);
   const hour = 3600_000, now = Date.now();
   const exited = make({ status: 'launcher_exited' });
@@ -129,7 +138,7 @@ test('a worker home goes when its instance is gone; a live, new, or unverified i
 });
 
 test('the launcher removes the worker home at exit only when the instance is not alive', () => {
-  const stateDir = join(mkdtempSync(join(tmpdir(), 'mina-home-exit-')), 'state');
+  const stateDir = join(scratch('mina-home-exit-'), 'state');
   const a = createInstance({ cwd: stateDir, stateDir }), b = createInstance({ cwd: stateDir, stateDir });
   assert.equal(releaseWorkerHome(a, { alive: false }), true);
   assert.equal(existsSync(a.workerHome), false);

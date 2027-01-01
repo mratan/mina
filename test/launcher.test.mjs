@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
@@ -11,21 +11,30 @@ import { chmodSync, existsSync, readFileSync, readdirSync, lutimesSync, rmSync, 
 import { needsLauncher } from './capabilities.mjs';
 import { spawnSync } from 'node:child_process';
 
+// Each temporary folder of this file, deleted when the file ends, also after a failed test.
+const scratchDirs = [];
+function scratch(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratchDirs.push(dir);
+  return dir;
+}
+after(() => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); });
+
 // A user tuning folder (MINA_MODELS_DIR) with one local model, as a user would keep it outside the repository: a small
 // shared KV pool, so mina starts it in --fast mode with its own hot-compact window.
-const MODELS = mkdtempSync(join(tmpdir(), 'mina-models-'));
+const MODELS = scratch('mina-models-');
 const LOCAL = { model: 'local/test-model', context_window: 131072, default_mode: 'fast', compact_at_tokens: 60000, handoff_at_tokens: 90000,
   hot_compact: { startPercent: 35, hardPercent: 58 } };
 writeFileSync(join(MODELS, 'local__test-model.json'), JSON.stringify(LOCAL));
 const agent = (settings, { models = MODELS } = {}) => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-agent-'));
+  const dir = scratch('mina-agent-');
   writeFileSync(join(dir, 'settings.json'), JSON.stringify(settings));
   return { PI_CODING_AGENT_DIR: dir, MINA_MODELS_DIR: models };
 };
 const codex = agent({ defaultProvider: 'openai-codex', defaultModel: 'gpt-6.1-sol' });
 
 test('the real launcher refuses the default broker state as a read or write root', () => {
-  const root = mkdtempSync(join(tmpdir(), 'mina-private-broker-'));
+  const root = scratch('mina-private-broker-');
   const home = join(root, 'home'), cwd = join(root, 'project');
   const state = join(home, '.local/state/mina/hostd');
   mkdirSync(state, { recursive: true }); mkdirSync(cwd);
@@ -52,7 +61,7 @@ test('full mode loads explicit trusted layers and keeps the research skill' , ()
 });
 
 test('mina loads the live compaction adapter and marks only its generated settings as managed', () => {
-  const env = { ...codex, XDG_CACHE_HOME: mkdtempSync(join(tmpdir(), 'mina-cache-')) };
+  const env = { ...codex, XDG_CACHE_HOME: scratch('mina-cache-') };
   const p = plan(['--full'], env);
   assert.ok(p.args.includes(join(REPO, 'extensions/compact')));
   assert.equal(layerEnv(p, env).MINA_HOT_COMPACT_MANAGED, '1');
@@ -112,7 +121,7 @@ test('account aliases keep Claude tuning and the pinned shared provider layer', 
 });
 
 test('Claude account profiles share the claude-sdk tuning; a profile\'s own file replaces it', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-tuning-'));
+  const dir = scratch('mina-tuning-');
   try {
     writeFileSync(join(dir, 'claude-sdk__claude-haiku-5-5.json'), JSON.stringify({ model: 'claude-sdk/claude-haiku-5-5', handoff_at_tokens: 95000 }));
     assert.deepEqual(tuningFor({ provider: 'claude-sdk-work', model: 'claude-haiku-5-5' }, dir),
@@ -125,8 +134,8 @@ test('Claude account profiles share the claude-sdk tuning; a profile\'s own file
 });
 
 test('tuning files: the user folder (MINA_MODELS_DIR, else ~/.config/mina/models) first, then the repository models/', () => {
-  const home = mkdtempSync(join(tmpdir(), 'mina-home-'));
-  const user = mkdtempSync(join(tmpdir(), 'mina-user-models-'));
+  const home = scratch('mina-home-');
+  const user = scratch('mina-user-models-');
   try {
     assert.equal(userModelsDir({}, home), join(home, '.config', 'mina', 'models'));
     assert.equal(userModelsDir({ MINA_MODELS_DIR: user }, home), user);
@@ -142,7 +151,7 @@ test('tuning files: the user folder (MINA_MODELS_DIR, else ~/.config/mina/models
     assert.equal(p.tuning.file, join(user, 'claude-sdk__claude-opus-5-5.json'));
     assert.equal(p.tuning.compact_at_tokens, 123000);
     // A profile's own file in the repository folder still beats the shared file in the user folder.
-    const repoLike = mkdtempSync(join(tmpdir(), 'mina-repo-models-'));
+    const repoLike = scratch('mina-repo-models-');
     writeFileSync(join(repoLike, 'claude-sdk-work__claude-opus-5-5.json'), JSON.stringify({ compact_at_tokens: 1 }));
     assert.equal(tuningPath('claude-sdk-work', 'claude-opus-5-5', [user, repoLike]), join(repoLike, 'claude-sdk-work__claude-opus-5-5.json'));
     rmSync(repoLike, { recursive: true, force: true });
@@ -152,7 +161,7 @@ test('tuning files: the user folder (MINA_MODELS_DIR, else ~/.config/mina/models
 });
 
 test('the real launcher refuses Claude Code\'s login state as a read or write root', () => {
-  const root = mkdtempSync(join(tmpdir(), 'mina-claude-state-'));
+  const root = scratch('mina-claude-state-');
   const home = join(root, 'home'), cwd = join(root, 'project');
   mkdirSync(join(home, '.claude'), { recursive: true }); mkdirSync(cwd);
   writeFileSync(join(home, '.claude', '.credentials.json'), '{}');
@@ -213,7 +222,7 @@ test('research settings passed to Pi: MINA_EXA_KEYLESS when set, nothing else', 
 });
 
 test('dry run: the model and where it came from', () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-dry-'));
+  const cwd = scratch('mina-dry-');
   try {
     const run = (extra, args = ['--mina-dry-run', '--nosandbox', '-p', 'hi']) => {
       const out = spawnSync(process.execPath, [join(REPO, 'bin/mina.mjs'), ...args], { cwd, env: { ...process.env, ...codex, MINA_CWD: cwd, MINA_MODEL: '', ...extra }, encoding: 'utf8', timeout: 15_000 });
@@ -241,7 +250,7 @@ test('the sandbox is on by default; --nosandbox and MINA_SANDBOX=0 turn it off; 
   const p = plan(['--sandbox-write', '/data/out', '--sandbox-net', 'offline', 'hi'], codex);
   assert.equal(p.sandbox.network, 'offline'); assert.ok(p.sandbox.writable.includes('/data/out'));
   assert.ok(!p.args.includes('--sandbox-write') && !p.args.includes('/data/out') && !p.args.includes('--sandbox-net'));
-  const env = layerEnv(p, { ...codex, XDG_CACHE_HOME: mkdtempSync(join(tmpdir(), 'mina-cache-')) });
+  const env = layerEnv(p, { ...codex, XDG_CACHE_HOME: scratch('mina-cache-') });
   assert.equal(env.MINA_SANDBOX, '1'); assert.equal(env.MINA_SANDBOX_NET, 'offline');
   const off = plan(['--nosandbox'], codex);
   assert.equal(off.sandbox, null); assert.ok(!off.args.includes(join(REPO, 'extensions/sandbox')) && !off.args.includes('--nosandbox'));
@@ -263,7 +272,7 @@ test('the literature extension gives the five pic tools, and literature_db refus
 test('layer environment: the tuning file, and hot-compact settings that keep the user file and start at compact_at', () => {
   const env = agent({ defaultProvider: 'local', defaultModel: 'test-model' });
   writeFileSync(join(env.PI_CODING_AGENT_DIR, 'hot-compact.json'), JSON.stringify({ semantic: false }));
-  const cache = mkdtempSync(join(tmpdir(), 'mina-cache-'));
+  const cache = scratch('mina-cache-');
   const p = plan([], env);
   const out = layerEnv(p, { ...env, XDG_CACHE_HOME: cache });
   assert.equal(out.MINA_TUNING_FILE, join(MODELS, 'local__test-model.json'));
@@ -277,7 +286,7 @@ test('MINA_TUNING_FILE replaces the model tuning for hot-compact too', () => {
   const env = agent({ defaultProvider: 'local', defaultModel: 'test-model' });
   const file = join(env.PI_CODING_AGENT_DIR, 'test-tuning.json');
   writeFileSync(file, JSON.stringify({ context_window: 131072, compact_at_tokens: 39322, handoff_at_tokens: 60000, default_mode: 'lean' }));
-  const cache = mkdtempSync(join(tmpdir(), 'mina-cache-'));
+  const cache = scratch('mina-cache-');
   const p = plan([], { ...env, MINA_TUNING_FILE: file });
   assert.equal(p.mode, 'lean');
   const out = layerEnv(p, { ...env, MINA_TUNING_FILE: file, XDG_CACHE_HOME: cache });
@@ -285,7 +294,7 @@ test('MINA_TUNING_FILE replaces the model tuning for hot-compact too', () => {
 });
 
 test('project configuration cannot replace the trusted research stack' , () => {
-  const proj = mkdtempSync(join(tmpdir(), 'mina-proj-'));
+  const proj = scratch('mina-proj-');
   mkdirSync(join(proj, '.pi'));
   writeFileSync(join(proj, '.pi', 'settings.json'), JSON.stringify({ extensions: ['../adapters/pi-research-search', '../adapters/pi-literature-broker'] }));
   const p = plan(['--full'], { ...codex, MINA_CWD: proj });
@@ -299,8 +308,8 @@ test("the research key folder: PI_RESEARCH_KEYS_DIR, else the repository's keys/
   // The search adapter alone looks only in <repo>/keys: keys kept in the user folder went unused (Brave "not
   // configured", Exa keyless) until the launcher passed the folder.
   const p = plan(['hi'], codex);
-  const home = mkdtempSync(join(tmpdir(), 'mina-home-'));
-  const cache = mkdtempSync(join(tmpdir(), 'mina-cache-'));
+  const home = scratch('mina-home-');
+  const cache = scratch('mina-cache-');
   assert.equal(layerEnv(p, { ...codex, XDG_CACHE_HOME: cache }, { home, repoKeys: join(home, 'none') }).PI_RESEARCH_KEYS_DIR, undefined);
   mkdirSync(join(home, '.config', 'mina', 'keys'), { recursive: true });
   assert.equal(layerEnv(p, { ...codex, XDG_CACHE_HOME: cache }, { home, repoKeys: join(home, 'none') }).PI_RESEARCH_KEYS_DIR, join(home, '.config', 'mina', 'keys'));
@@ -310,10 +319,9 @@ test("the research key folder: PI_RESEARCH_KEYS_DIR, else the repository's keys/
 });
 
 test('-c, --session and --fork take the tuning of the session they open, not of the starting model', async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync, utimesSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const agent = mkdtempSync(join(tmpdir(), 'mina-agent-'));
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-proj-'));
+  const { mkdirSync, writeFileSync, utimesSync } = await import('node:fs');
+  const agent = scratch('mina-agent-');
+  const cwd = scratch('mina-proj-');
   const dir = join(agent, 'sessions', `--${cwd.replace(/^\//, '').replace(/[/\\:]/g, '-')}--`);
   mkdirSync(dir, { recursive: true });
   const session = (name, provider, modelId, t) => {
@@ -333,16 +341,15 @@ test('-c, --session and --fork take the tuning of the session they open, not of 
   assert.ok(!c.args.includes('--model'));                                        // Pi keeps the session's own model
   assert.match(plan(['--session', older], env).tuning.file, /local__test-model\.json$/);
   assert.match(plan(['-c', '--model', 'local/test-model'], { ...env, MINA_MODEL: '' }).tuning.file, /local__test-model\.json$/); // explicit wins
-  const empty = mkdtempSync(join(tmpdir(), 'mina-proj-'));
+  const empty = scratch('mina-proj-');
   const fresh = plan(['-c'], { ...env, MINA_CWD: empty });
   assert.equal(fresh.model.model, 'test-model'); assert.equal(fresh.modelSource, 'MINA_MODEL'); // no session: the starting model
 });
 
 test('a resumed session takes the model that last answered: Pi 1.3 records -c --model only on assistant messages', async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const agent = mkdtempSync(join(tmpdir(), 'mina-agent-'));
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-proj-'));
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const agent = scratch('mina-agent-');
+  const cwd = scratch('mina-proj-');
   const dir = join(agent, 'sessions', `--${cwd.replace(/^\//, '').replace(/[/\\:]/g, '-')}--`);
   mkdirSync(dir, { recursive: true });
   // Codex selected at the start, Claude answering after `mina -c --model claude-sdk/...`.
@@ -367,7 +374,7 @@ test('privacy: sessions run Pi offline with telemetry off; Pi subcommands keep t
 });
 
 test('privacy: the environment Pi gets cannot be switched back on from the caller environment', () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'mina-privacy-'));
+  const cwd = scratch('mina-privacy-');
   try {
     // The sandboxed dry run needs bwrap installed (it is not run); without it, only the unsandboxed launch is checked.
     for (const args of [...(bwrapAvailable() ? [['--mina-dry-run', '-p', 'hi']] : []), ['--mina-dry-run', '--nosandbox', '-p', 'hi']]) {
@@ -398,7 +405,7 @@ test('host access question: only on an interactive start, for a session without 
   assert.equal(shouldAskAccess(null, true), false);
   assert.deepEqual(['l', 'a', 't', 'n', 'ASK', ' trusted ', 'look', 'none'].map(parseAccess), ['look', 'ask', 'trusted', 'none', 'ask', 'trusted', 'look', 'none']);
   assert.deepEqual(['', 'x', 'no', 'yes', 'al', undefined].map(parseAccess), [null, null, null, null, null, null], 'Enter or anything else: not now');
-  const dir = mkdtempSync(join(tmpdir(), 'mina-setup-offer-'));
+  const dir = scratch('mina-setup-offer-');
   try {
     const env = { MINA_HOST_CONFIG: join(dir, 'host.json') };
     assert.equal(shouldOfferSetup(true, env, { gpu: true, macos: false }), true);
@@ -414,7 +421,7 @@ test('host access question: only on an interactive start, for a session without 
 });
 
 test('subagents: sandbox workers by default, also under --nosandbox; host only with --nosandbox; off on request', () => {
-  const proj = mkdtempSync(join(tmpdir(), 'mina-subagents-'));
+  const proj = scratch('mina-subagents-');
   const env = { ...codex, MINA_CWD: proj };
   const delegates = join(REPO, 'extensions/delegates');
   try {
@@ -455,7 +462,7 @@ test('subagents: workers that the sandbox rules refuse turn the subagents off, o
 });
 
 test('subagents: pi-subagents in --full --nosandbox turns Mina\'s off (same tool names); other modes load no other extensions', () => {
-  const proj = mkdtempSync(join(tmpdir(), 'mina-subagents-'));
+  const proj = scratch('mina-subagents-');
   const env = { ...agent({ defaultProvider: 'openai-codex', defaultModel: 'gpt-6.1-sol', packages: ['npm:@tintinweb/pi-subagents@0.19.0'] }), MINA_CWD: proj };
   try {
     const off = plan(['--full', '--nosandbox'], env);
@@ -479,12 +486,12 @@ test('subagents: pi-subagents in --full --nosandbox turns Mina\'s off (same tool
     assert.equal(plan(['--full', '--nosandbox'], { ...codex, MINA_CWD: proj }).subagents.mode, 'off');
     const dir = agent({});
     mkdirSync(join(dir.PI_CODING_AGENT_DIR, 'extensions', 'pi-subagents'), { recursive: true });
-    assert.equal(plan(['--full', '--nosandbox'], { ...dir, MINA_CWD: mkdtempSync(join(tmpdir(), 'mina-subagents-')) }).subagents.mode, 'off');
+    assert.equal(plan(['--full', '--nosandbox'], { ...dir, MINA_CWD: scratch('mina-subagents-') }).subagents.mode, 'off');
   } finally { rmSync(proj, { recursive: true, force: true }); }
 });
 
 test('subagents: beside pi-subagents, a request keeps Pi\'s built-ins as the settings say and names the extensions left out', () => {
-  const proj = mkdtempSync(join(tmpdir(), 'mina-subagents-'));
+  const proj = scratch('mina-subagents-');
   const env = { ...agent({ defaultProvider: 'openai-codex', defaultModel: 'gpt-6.1-sol',
     packages: ['npm:@tintinweb/pi-subagents@0.19.0', 'npm:pi-goal', 'npm:some-tool'], extensions: ['!builtin:llama*', '-builtin:mcp'] }), MINA_CWD: proj };
   try {
@@ -505,8 +512,8 @@ test('PI_BUILTINS is the list of the pinned Pi', async () => {
 });
 
 test('commandTimeoutS in the sandbox configuration becomes MINA_COMMAND_TIMEOUT_S; the variable wins; a bad value refuses', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mina-cfg-')), file = join(dir, 'sandbox.json');
-  const env = { ...codex, MINA_SANDBOX_CONFIG: file, XDG_CACHE_HOME: mkdtempSync(join(tmpdir(), 'mina-cache-')) };
+  const dir = scratch('mina-cfg-'), file = join(dir, 'sandbox.json');
+  const env = { ...codex, MINA_SANDBOX_CONFIG: file, XDG_CACHE_HOME: scratch('mina-cache-') };
   const p = plan([], env);
   assert.equal(layerEnv(p, env).MINA_COMMAND_TIMEOUT_S, undefined);
   writeFileSync(file, JSON.stringify({ commandTimeoutS: 900 }));
@@ -518,7 +525,7 @@ test('commandTimeoutS in the sandbox configuration becomes MINA_COMMAND_TIMEOUT_
 });
 
 test('the stores of transcripts and Mina state are private folders (0700); a folder of another owner is left alone', () => {
-  const root = mkdtempSync(join(tmpdir(), 'mina-stores-'));
+  const root = scratch('mina-stores-');
   const home = join(root, 'home'), agentDir = join(root, 'agent');
   mkdirSync(join(agentDir, 'sessions'), { recursive: true, mode: 0o755 });
   chmodSync(agentDir, 0o755);
@@ -541,7 +548,7 @@ test('the stores of transcripts and Mina state are private folders (0700); a fol
 });
 
 test('a real launch makes the stores private and deletes its worker home at exit', { skip: needsLauncher }, () => {
-  const root = mkdtempSync(join(tmpdir(), 'mina-launch-stores-'));
+  const root = scratch('mina-launch-stores-');
   const cwd = join(root, 'project'), agentDir = join(root, 'agent'), state = join(root, 'state');
   mkdirSync(cwd); mkdirSync(agentDir, { mode: 0o755 }); chmodSync(agentDir, 0o755);
   const oldTranscript = join(agentDir, 'sessions', '--p--', 'old.jsonl');
@@ -561,7 +568,7 @@ test('a real launch makes the stores private and deletes its worker home at exit
 });
 
 test('transcripts older than 14 days are deleted; newer ones, other files, and symbolic links stay', () => {
-  const root = mkdtempSync(join(tmpdir(), 'mina-prune-'));
+  const root = scratch('mina-prune-');
   const agentDir = join(root, 'agent'), sessions = join(agentDir, 'sessions', '--proj--'), children = join(agentDir, 'mina-subagents');
   const outside = join(root, 'outside');
   for (const d of [sessions, children, outside]) mkdirSync(d, { recursive: true });

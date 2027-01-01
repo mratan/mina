@@ -504,7 +504,11 @@ A virtual environment or linked git metadata outside the project needs its own f
 
 The system prompt of the agent lists what its commands can see.
 If the agent needs a host folder that it cannot see, it asks with `mina_sandbox_request` and gives a reason.
-Mina applies the rules of `--sandbox-read`, and you select **Allow** or **Deny**.
+Mina applies the rules of `--sandbox-read`. Then you select one of these answers:
+
+- **Allow for this project:** the grant applies now and in each later session of this project.
+- **Allow until Mina exits:** the grant applies only to this session.
+- **Deny:** the agent continues without the folder.
 
 Before the dialog shows, Mina examines each entry in the folder, because a Unix socket or a FIFO in it would let commands reach a process outside the sandbox.
 On a network mount such as an rclone mount of OneDrive, a large folder can take many minutes.
@@ -512,8 +516,14 @@ During the scan, the request shows the number of folders and files, the time, an
 To cancel the scan, push Esc.
 After a scan passes, a new request for the same folder, or for a folder in it, does not scan again until Mina stops.
 
-An allowed path is read-only. It applies from the next command of the agent, also for subagents and checks, until Mina stops.
+An allowed path is read-only. It applies from the next command of the agent, also for subagents and checks.
 No restart is necessary.
+
+Mina records the answer **Allow for this project** in `~/.pi/agent/mina-sandbox-reads.json`, under the real path of the project.
+At each start in that project, Mina adds these folders to the read folders. They get the same checks as `--sandbox-read`.
+A remembered folder can fail a check, for example because it now holds a Unix socket. Mina then leaves it out of that session and tells you why.
+If the file is not valid, Mina applies no remembered folder and tells you.
+To remove a remembered folder, delete its line in the file. The agent's commands cannot see or change this file.
 If nobody answers within 5 minutes, or if there is no terminal, the request waits.
 Type `/mina-sandbox` to decide waiting requests and to show what the agent can see.
 Write access to a new folder needs a restart with `--sandbox-write PATH`.
@@ -713,6 +723,7 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 | `~/.pi/agent/pi-goal.json` | Goal limits, for example `automaticTurns` |
 | `~/.pi/agent/hot-compact.json` | Compaction settings. The `hot_compact` key of a tuning file overrides them. A project `.pi/hot-compact.json` overrides both, but Mina ignores its `semanticModel`. |
 | `~/.pi/agent/claude-sdk.json` | Claude account profiles |
+| `~/.pi/agent/mina-sandbox-reads.json` | The read folders that you allowed for a project in the dialog of `mina_sandbox_request`. See "Read access during a session". |
 | `~/.config/mina/sandbox.json` | Sandbox settings: data folders, hidden paths, network, the command timeout (`commandTimeoutS`), and limits |
 | `~/.config/mina/host.json` | Host broker registry: services, GPU resources, and workloads |
 | `~/.config/mina/slots.json` | The local providers with a fixed number of sessions ([shared endpoint slots](#shared-endpoint-slots)) |

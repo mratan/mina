@@ -37,6 +37,7 @@ import { helperProblem, launchInstance } from '../sandbox/macos/launch.mjs';
 import { createInstance, scopeCommand, instanceLimits, instanceDirectory, artifactDirectory, loadInstance, inspectInstance, stopInstance, writeInstance, releaseWorkerHome, sweepWorkerHomes } from '../lib/instance-runtime.mjs';
 import { request as hostRequest } from '../extensions/host/index.js';
 import { refreshBroker } from '../lib/broker-refresh.mjs';
+import { rememberedReads, rememberedReadsFile } from '../lib/remembered-reads.mjs';
 import { ownerSkills } from '../lib/skill-resources.mjs';
 import { modelTuning, modelDirs, userModelsDir } from '../lib/model-tuning.mjs';
 import { homedir } from 'node:os';
@@ -240,9 +241,15 @@ export function plan(argv, env = process.env) {
     exclusive = { replaces: 'pi-subagents', builtins: enabledBuiltins(userSettings, projects), notLoaded: otherExtensions(env, cwd, userSettings, projects) };
     skip = new Set();
   }
-  const box = sandboxed ? sandbox.settings({ cwd, env, write, read, network }) : null;
+  // The read folders that the user allowed "for this project" in an earlier session (lib/remembered-reads.mjs).
+  const remembered = rememberedReads(sandbox.projectRoot(cwd), { file: rememberedReadsFile(env) });
+  const reads = [...new Set([...read, ...remembered.paths])];
+  // A folder also named by a flag or sandbox.json counts as named by the user: its refusal stops the launch.
+  const named = new Set([...read, ...(sandbox.loadConfig(homedir(), env).read ?? [])].map((x) => sandbox.expand(x, homedir())));
+  const withRemembered = (b) => Object.assign(b, { remembered: remembered.paths.filter((x) => !named.has(x)) });
+  const box = sandboxed ? withRemembered(sandbox.settings({ cwd, env, write, read: reads, network })) : null;
   if (box) box.limits = instanceLimits(sandbox.loadConfig(homedir(), env).limits ?? {});
-  const subagents = subagentPlan({ requested, sandboxed, skip, workers: () => sandbox.settings({ cwd, env, write, read, network }) });
+  const subagents = subagentPlan({ requested, sandboxed, skip, workers: () => withRemembered(sandbox.settings({ cwd, env, write, read: reads, network })) });
   if (exclusive) subagents.exclusive = exclusive;
   const { extensions, skills } = layers(mode, skip, { sandboxed, delegates: subagents.mode !== 'off' });
   const pre = [];
@@ -258,7 +265,8 @@ export function plan(argv, env = process.env) {
   for (const e of extensions) pre.push('-e', e);
   for (const b of exclusive?.builtins ?? []) pre.push('-e', `builtin:${b}`);
   for (const s of skills) pre.push('--skill', s);
-  return { args: [...pre, ...rest], mode, model, modelSource, tuning, dryRun, passthrough: false, skipped: [...skip], sandbox: box, subagents };
+  return { args: [...pre, ...rest], mode, model, modelSource, tuning, dryRun, passthrough: false, skipped: [...skip], sandbox: box, subagents,
+    readNote: remembered.problem };
 }
 
 // Where the tools of Mina's subagents run (extensions/delegates/execution.mjs). `requested` is --subagents or MINA_SUBAGENTS.
@@ -328,6 +336,22 @@ export function checkWorkerRoots(box, p, env = process.env) {
   const privateRoots = [agentDir(env), instanceDirectory(env), ...sandbox.claudeState(homedir(), env), config, hostState];
   sandbox.validateReadableRoots(box.readable, { trustedRoots: privateRoots, excluded });
   return privateRoots;
+}
+
+// The launch checks (check: checkWorkerRoots). A remembered read folder that they refuse (a socket appeared in it, it now
+// overlaps private state, a permission error) is left out of this session with a note, so it cannot stop every launch.
+// A refused folder of a flag or of sandbox.json still stops the launch: the user named it for this launch.
+const offending = (message) => message.match(/'(\/[^']+)'/)?.[1] ?? message.match(/: (\/\S*)\s*$/)?.[1] ?? null;
+export function checkRootsLeavingOutRemembered(box, write, check) {
+  for (;;) {
+    try { return check(box); } catch (e) {
+      const path = offending(String(e?.message ?? ''));
+      const culprit = path && (box.remembered ?? []).find((r) => box.readable.includes(r) && (path === r || path.startsWith(`${r}/`)));
+      if (!culprit) throw e;
+      write(`mina: the remembered read folder ${culprit} is left out of this session: ${String(e.message).replace(/^mina sandbox: /, '')}\n`);
+      box.readable = box.readable.filter((x) => x !== culprit);
+    }
+  }
 }
 
 // The worker settings as the variables that sandboxSettingsFromEnv reads. Paths are the real paths of the launch, which the
@@ -565,9 +589,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     process.stderr.write(`${e.message}\n`);
     return 2;
   }
-  if (p.sandbox) {   // a deleted folder in sandbox.json or a flag must not stop every launch: it is left out, with a note
+  if (p.readNote && !p.passthrough) process.stderr.write(`mina: ${p.readNote}\n`);
+  if (p.sandbox) {   // a deleted folder in sandbox.json, a flag or the remembered folders must not stop every launch: it is left out, with a note
     const missing = sandbox.missingRoots(p.sandbox);
-    for (const m of missing) process.stderr.write(`mina: the ${m.kind} folder ${m.path} (sandbox.json or --sandbox-${m.kind}) does not exist; this session does not mount it\n`);
+    for (const m of missing) process.stderr.write(`mina: the ${m.kind} folder ${m.path} (sandbox.json, --sandbox-${m.kind}${m.kind === 'read' ? ', or remembered for this project' : ''}) does not exist; this session does not mount it\n`);
     const gone = new Set(missing.map((m) => m.path));
     p.sandbox.writable = p.sandbox.writable.filter((x) => !gone.has(x));
     p.sandbox.readable = p.sandbox.readable.filter((x) => !gone.has(x));
@@ -580,7 +605,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     workers.writable = workers.writable.filter((x) => !gone.has(x));
     workers.readable = workers.readable.filter((x) => !gone.has(x));
     let problem = null;
-    try { checkWorkerRoots(workers, p, env); } catch (e) { if (!e.message?.startsWith('mina sandbox:')) throw e; problem = e.message.replace(/^mina sandbox: /, ''); }
+    try { checkRootsLeavingOutRemembered(workers, (m) => process.stderr.write(m), (b) => checkWorkerRoots(b, p, env)); } catch (e) { if (!e.message?.startsWith('mina sandbox:')) throw e; problem = e.message.replace(/^mina sandbox: /, ''); }
     problem ??= workerProblem(workers, env);
     if (problem && p.subagents.requested) { process.stderr.write(`mina: --subagents sandbox: ${problem}. Mina did not start.\n`); return 2; }
     if (problem) {
@@ -620,7 +645,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // fresh installation has none yet (Pi would fail to create it).
     mkdirSync(agentDir(env), { recursive: true, mode: 0o700 });
     let privateRoots;
-    try { privateRoots = checkWorkerRoots(p.sandbox, p, env); } catch (e) {   // a refused folder: the message says what to do
+    try { privateRoots = checkRootsLeavingOutRemembered(p.sandbox, (m) => process.stderr.write(m), (b) => checkWorkerRoots(b, p, env)); } catch (e) {   // a refused folder: the message says what to do
       if (!e.message?.startsWith('mina sandbox:')) throw e;
       process.stderr.write(`${e.message}\n`);
       return 1;

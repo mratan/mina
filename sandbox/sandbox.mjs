@@ -31,7 +31,7 @@ const PROXY_URL = 'http://127.0.0.1:3128';
 export const EGRESS_ENV = Object.freeze({ HTTP_PROXY: PROXY_URL, HTTPS_PROXY: PROXY_URL, http_proxy: PROXY_URL, https_proxy: PROXY_URL,
   ALL_PROXY: PROXY_URL, NO_PROXY: 'localhost,127.0.0.1', no_proxy: 'localhost,127.0.0.1', NODE_USE_ENV_PROXY: '1' });
 
-const expand = (p, home) => resolve(String(p).replace(/^~(?=$|\/)/, home));
+export const expand = (p, home) => resolve(String(p).replace(/^~(?=$|\/)/, home));
 
 // Writable outside the project by default: Pi's agent folder (sessions, sign-in refresh) and the usual caches.
 // Claude Code state belongs to the trusted controller, never workers. Only the owner's SDK configuration can add

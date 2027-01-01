@@ -6,6 +6,7 @@ import { createEgressProxy } from '../../lib/egress-proxy.mjs';
 import { oneDialog } from '../../lib/dialog-lock.mjs';
 import { runFileOperation, workerBashOperations, commandTimeout, DEFAULT_COMMAND_TIMEOUT_S } from '../../sandbox/worker-client.mjs';
 import { createSandboxTools } from './tools.mjs';
+import { rememberRead, rememberedReadsFile } from '../../lib/remembered-reads.mjs';
 
 export function sandboxSettings(env = process.env) {
   return { on: env.MINA_SANDBOX === '1', ...sandboxSettingsFromEnv(env) };
@@ -15,6 +16,7 @@ export function sandboxSettings(env = process.env) {
 export const GRANT_WAIT_MS = 5 * 60 * 1000;
 // How often the tool shows the progress of the scan before the dialog. A scan that ends sooner shows nothing.
 export const SCAN_UPDATE_MS = 500;
+const REMEMBER = 'Allow read-only access for this project (remembered for later sessions)';
 const ALLOW = 'Allow read-only access until mina exits';
 const DENY = 'Deny';
 
@@ -56,14 +58,24 @@ export default function minaSandbox(pi, { env = process.env, available = sandbox
   const pending = [];
   const scanned = [];                                                                  // paths whose scan passed in this session
   const grant = (path) => { env.MINA_SANDBOX_READ = JSON.stringify([...readable(), path]); };
-  const keep = (p) => `To keep it for later sessions: mina --sandbox-read ${p}, or add it to "read" in ~/.config/mina/sandbox.json.`;
+  const keep = (p) => `"For this project" also allows it in later sessions of ${s.project}. For all projects: mina --sandbox-read ${p}, or add it to "read" in ~/.config/mina/sandbox.json.`;
   const ask = (ctx, req, options) => ctx.ui.select(`The agent asks to read ${req.path} (read-only).\nReason: ${req.reason}\n`
-    + `It applies to the agent's commands, file tools, subagents and checks until mina exits. ${keep(req.path)}`, [ALLOW, DENY], options);
+    + `It applies to the agent's commands, file tools, subagents and checks. ${keep(req.path)}`, [REMEMBER, ALLOW, DENY], options);
+  // { text, details }: the decision, recorded in the session. "For this project" also writes the store of the launcher.
   const settle = (req, choice) => {
-    pi.appendEntry?.('mina-sandbox', { at: new Date().toISOString(), kind: 'read', path: req.path, reason: req.reason, decision: choice === ALLOW ? 'allowed' : 'denied' });
-    if (choice === ALLOW) grant(req.path);
-    return choice === ALLOW ? `The user allowed read-only access to ${req.path}. It applies from your next command or file tool call.`
-      : `The user denied read access to ${req.path}. Do not work around it; continue without it or explain what it blocks.`;
+    const allowed = choice === ALLOW || choice === REMEMBER;
+    let remembered = null, failure = null;
+    if (choice === REMEMBER) {
+      try { rememberRead(s.project, req.path, { file: rememberedReadsFile(env) }); remembered = true; } catch (error) { remembered = false; failure = error.message; }
+    }
+    pi.appendEntry?.('mina-sandbox', { at: new Date().toISOString(), kind: 'read', path: req.path, reason: req.reason,
+      decision: !allowed ? 'denied' : remembered ? 'allowed for this project' : 'allowed' });
+    if (allowed) grant(req.path);
+    const text = !allowed ? `The user denied read access to ${req.path}. Do not work around it; continue without it or explain what it blocks.`
+      : `The user allowed read-only access to ${req.path}. It applies from your next command or file tool call.`
+        + (remembered ? ' It also applies in later sessions in this project.'
+          : remembered === false ? ` mina could not remember it for later sessions: ${failure}. It applies until mina exits.` : '');
+    return { text, details: { path: req.path, decision: allowed ? 'allowed' : 'denied', ...(remembered !== null ? { remembered } : {}) } };
   };
   const queue = (ctx, req, why) => {
     if (!pending.some((r) => r.path === req.path)) pending.push(req);
@@ -106,7 +118,8 @@ export default function minaSandbox(pi, { env = process.env, available = sandbox
         if (waited >= grantWaitMs - 50) return { content: [{ type: 'text', text: queue(ctx, req, `Nobody answered within ${Math.round(grantWaitMs / 60000) || 1} minute(s).`) }] };
         return { content: [{ type: 'text', text: 'The user closed the dialog without deciding. Nothing changed.' }] };
       }
-      return { content: [{ type: 'text', text: settle(req, choice) }], details: { path: req.path, decision: choice === ALLOW ? 'allowed' : 'denied' } };
+      const { text, details } = settle(req, choice);
+      return { content: [{ type: 'text', text }], details };
     },
   });
   pi.registerCommand?.('mina-sandbox', {
@@ -119,7 +132,7 @@ export default function minaSandbox(pi, { env = process.env, available = sandbox
         const choice = await oneDialog(() => ask(ctx, req));
         if (choice === undefined) return;                                              // closed: still waiting
         pending.shift();
-        pi.sendMessage({ customType: 'mina-sandbox', display: true, content: settle(req, choice) }, { triggerTurn: true });
+        pi.sendMessage({ customType: 'mina-sandbox', display: true, content: settle(req, choice).text }, { triggerTurn: true });
       }
     },
   });

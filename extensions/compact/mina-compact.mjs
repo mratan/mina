@@ -1,5 +1,8 @@
 // Keep the pinned upstream compacter unchanged. Reinitialize only its own runtime
 // after /model, cancelling its old job and restoring compaction/recall from the branch.
+// Upstream also reads <cwd>/.pi/hot-compact.json, and that file wins over the global settings. The agent and a cloned
+// repository can write the project folder. So upstream gets a private cwd with a copy of the project file that keeps only
+// PROJECT_KEYS: the project cannot choose semanticModel, the model that gets the whole conversation for a checkpoint.
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -9,20 +12,48 @@ import { loadTuning, readModelTuning } from '../../lib/model-tuning.mjs';
 const json = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return {}; } };
 const modelKey = (model) => model ? `${model.provider}/${model.id}` : '';
 
+// The pi-hot-compact 0.3.0 keys that a project file can set. Each one changes only when or how much upstream compacts,
+// never where the conversation goes. semanticModel is left out. A key that upstream adds later stays out until someone
+// reviews it (test/compact.test.mjs compares this list with upstream's DEFAULT_SETTINGS).
+export const PROJECT_KEYS = Object.freeze(['enabled', 'semantic', 'semanticMaxTokens', 'maxCheckpointTokens', 'briefTranscriptTokens',
+  'collapseToolOutputChars', 'collapseKeepRecentTurns', 'handleNativeCompaction', 'debug',
+  'startPercent', 'hardPercent', 'tailTokens', 'minDeltaTokens', 'cooldownMs', 'jobTimeoutMs', 'maxRetries']);
+
 export function createMinaCompact(pi, { hotCompact, env = process.env, tuning = loadTuning(env), readTuning = readModelTuning }) {
   const managed = env.MINA_HOT_COMPACT_MANAGED === '1';
   const originalConfig = env.PI_HOT_COMPACT_CONFIG;
-  let configDir = null, configFile = null, started = false, selectedModel = '', manualEnabled;
+  let configDir = null, configFile = null, started = false, selectedModel = '', manualEnabled, warned = '';
   let startHandler, stopHandler;
 
-  const configure = (ctx, model = ctx.model) => {
-    if (!managed) return; // An explicit PI_HOT_COMPACT_CONFIG belongs to the user.
+  const privateDir = () => {
     if (!configDir) {
       const cache = join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'mina');
       mkdirSync(cache, { recursive: true });
       configDir = mkdtempSync(join(cache, 'hot-compact-session-'));
       configFile = join(configDir, 'config.json');
+      mkdirSync(join(configDir, '.pi'));
     }
+    return configDir;
+  };
+  // The project settings that upstream reads from the private cwd: the allowed keys of <cwd>/.pi/hot-compact.json.
+  const copyProject = (ctx) => {
+    const file = join(ctx.cwd, '.pi', 'hot-compact.json');
+    const raw = json(file);
+    const project = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const kept = Object.fromEntries(PROJECT_KEYS.filter((k) => project[k] !== undefined).map((k) => [k, project[k]]));
+    writeFileSync(join(privateDir(), '.pi', 'hot-compact.json'), `${JSON.stringify(kept, null, 2)}\n`);
+    const mark = 'semanticModel' in project ? `${file}\0${JSON.stringify(project.semanticModel)}` : '';
+    if (mark && mark !== warned) {
+      warned = mark;
+      try { ctx.ui?.notify?.(`mina: ignored semanticModel in ${file}. A project cannot choose the compaction model. Set it in ~/.pi/agent/hot-compact.json.`, 'warning'); }
+      catch { /* no UI */ }
+    }
+  };
+  const privateCwd = (ctx) => new Proxy(ctx, { get: (target, key) => (key === 'cwd' ? privateDir() : Reflect.get(target, key)) });
+
+  const configure = (ctx, model = ctx.model) => {
+    copyProject(ctx);
+    if (!managed) return; // An explicit PI_HOT_COMPACT_CONFIG belongs to the user.
     const userFile = join(env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), '.pi', 'agent'), 'hot-compact.json');
     const live = tuningForModel(tuning, model, readTuning);
     const window = model?.contextWindow ?? live?.context_window;
@@ -59,7 +90,7 @@ export function createMinaCompact(pi, { hotCompact, env = process.env, tuning = 
         startHandler = handler;
         return target.on(event, async (event, ctx) => {
           configure(ctx);
-          await handler(event, ctx);
+          await handler(event, privateCwd(ctx));
           selectedModel = modelKey(ctx.model);
           started = true;
         });
@@ -85,7 +116,7 @@ export function createMinaCompact(pi, { hotCompact, env = process.env, tuning = 
     if (!started || modelKey(model) === selectedModel) return;
     await stop(ctx); // Upstream's off command cancels the old manager's semantic job.
     configure(ctx, model);
-    await startHandler({ reason: 'reload' }, ctx); // Only the compacter, not other session extensions.
+    await startHandler({ reason: 'reload' }, privateCwd(ctx)); // Only the compacter, not other session extensions.
     if (!managed && manualEnabled !== undefined) await stopHandler(manualEnabled ? 'on' : 'off', silent(ctx));
     selectedModel = modelKey(model);
   });

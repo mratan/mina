@@ -46,7 +46,7 @@ An explicit `--subagents` while your settings load `pi-subagents` loads no exten
 |---|---|---|
 | Launcher | `bin/mina.mjs` | Selects the mode and the tuning file, opens the instance scope and the outer sandbox layer, opens a host session, and starts Pi with the layers. |
 | Goal layer | `extensions/goal/` | Wraps the unmodified `pi-goal` package. It adds checks, check runs at completion, questions to the user, operator procedures, provider-error recovery, reset-aware usage recovery, and the no-effect guard. |
-| Compaction | `extensions/compact/` | Wraps the unmodified `pi-hot-compact` package. It applies the thresholds of the live model, also after `/model`. |
+| Compaction | `extensions/compact/` | Wraps the unmodified `pi-hot-compact` package. It applies the thresholds of the live model, also after `/model`. A project file cannot choose the compaction model. |
 | Handoff | `extensions/handoff/` | Writes the handoff packet, starts the successor session, holds typed messages, keeps the operator ledger, and gives `mina_recall`. |
 | Research | `adapters/pi-research-search/`, `extensions/literature/`, `literature/` | `research_search`, `web_fetch`, the literature broker tools, `literature_db`, and `supplement_get`. See [research literature](research-literature.md). |
 | Codemode | `extensions/codemode/`, `sandbox/codemode-runner.mjs` | `mina_codemode`: a script over the read-only file and research tools, in an offline worker. The controller checks, runs, and records each tool call. See [research literature](research-literature.md#scripts-over-the-read-only-tools-mina_codemode). |
@@ -142,6 +142,15 @@ An operator procedure (`operator_action`) gives exact commands, preconditions, e
 Mina uses the unmodified `pi-hot-compact` package for compaction. The launcher writes its settings for each model, and the compaction adapter reloads it after a model change.
 Hot compaction starts at the compaction threshold. Its hard threshold is always before the handoff threshold, so a session compacts before it hands off.
 
+pi-hot-compact also reads `.pi/hot-compact.json` in the project folder. This file overrides the other compaction settings.
+The agent and a cloned repository can write the project folder.
+Thus the compaction adapter gives pi-hot-compact a private copy of the project file.
+The copy keeps only the keys that control when and how much pi-hot-compact compacts.
+The copy never contains `semanticModel`. This key selects the model that gets the whole conversation for a checkpoint.
+If the project file sets `semanticModel`, Mina ignores the key and shows one warning.
+Only your own settings can set `semanticModel`: `~/.pi/agent/hot-compact.json`, the `hot_compact` key of a tuning file, or the file in `PI_HOT_COMPACT_CONFIG`.
+Without such a setting, pi-hot-compact uses the session model.
+
 A handoff occurs at the handoff threshold, or at the compaction threshold after `max_compactions` compactions.
 It occurs only at a safe point: no tool runs and no queued input waits.
 The agent writes a note with `mina_handoff_note`. Mina then starts a linked successor session with a packet of at most 16 KB: the note, the goal, the checks with their recorded results, the plan, and the research briefs.
@@ -215,7 +224,7 @@ A model without a tuning file uses the defaults in the table that follows.
 | `compact_at_tokens` | The compaction threshold. | 40% of the window, maximum 250,000 |
 | `handoff_at_tokens` | The handoff threshold. | 60% of the window, maximum 350,000 |
 | `max_compactions` | The number of compactions before a handoff at the compaction threshold. | 2 |
-| `hot_compact` | Settings for pi-hot-compact, for example `startPercent`, `hardPercent`, `jobTimeoutMs`, `debug`. They override `~/.pi/agent/hot-compact.json`. | None |
+| `hot_compact` | Settings for pi-hot-compact, for example `startPercent`, `hardPercent`, `jobTimeoutMs`, `debug`. They override `~/.pi/agent/hot-compact.json`. A project `.pi/hot-compact.json` overrides them, but Mina ignores its `semanticModel`. | None |
 | `goal_prompt` | `"minimal"` gives the model only the facts of the goal machinery. | Full instructions |
 | `goal_stall_runs` | Automatic runs without effect before Mina pauses a goal. `null` disables the guard. | 3 |
 | `provider_retry` | `{ "delays_s": [...] }`: the waits before Mina resumes a goal after a provider error. | `[120, 300, 900]` |

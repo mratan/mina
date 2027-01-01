@@ -580,7 +580,7 @@ These gaps are not closed yet:
 
 - The proxy of a research server lets the server connect to each public host, because open-access copies can be on any publisher's site.
 - Host workloads (`mina_host`) and `--nosandbox` sessions have the full network of your computer. Under `--nosandbox`, the sandbox workers of subagents use the `--sandbox-net` level.
-- The `model` argument of the `Agent` tool, and the compaction model in `.pi/hot-compact.json`, can select a different provider than the session's provider.
+- The `model` argument of the `Agent` tool can select a different provider than the session's provider.
 
 Plain `pi` outside Mina does not get these settings. To stop its install report, set `"enableInstallTelemetry": false` in `~/.pi/agent/settings.json`. To also stop its catalog requests and version check, start it with `PI_OFFLINE=1`.
 
@@ -662,7 +662,7 @@ The footer also shows the plan limits of the sign-in ([the models guide](models.
 |---|---|
 | `~/.pi/agent/` | The normal Pi configuration: sign-ins, models, packages, agents, and skills. `minaChildBudget` in `settings.json` sets the turn status of subagents. |
 | `~/.pi/agent/pi-goal.json` | Goal limits, for example `automaticTurns` |
-| `~/.pi/agent/hot-compact.json` | Compaction settings. The `hot_compact` key of a tuning file overrides them. |
+| `~/.pi/agent/hot-compact.json` | Compaction settings. The `hot_compact` key of a tuning file overrides them. A project `.pi/hot-compact.json` overrides both, but Mina ignores its `semanticModel`. |
 | `~/.pi/agent/claude-sdk.json` | Claude account profiles |
 | `~/.config/mina/sandbox.json` | Sandbox settings: data folders, hidden paths, network, the command timeout (`commandTimeoutS`), and limits |
 | `~/.config/mina/host.json` | Host broker registry: services, GPU resources, and workloads |

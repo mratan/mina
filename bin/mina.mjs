@@ -34,7 +34,7 @@ import { findMostRecentSession } from '../node_modules/@earendil-works/pi-coding
 import * as sandbox from '../sandbox/sandbox.mjs';
 import { unlinkGitObjects, formatUnlinkReport } from '../sandbox/git-objects.mjs';
 import { helperProblem, launchInstance } from '../sandbox/macos/launch.mjs';
-import { createInstance, scopeCommand, instanceLimits, instanceDirectory, artifactDirectory, loadInstance, inspectInstance, stopInstance, writeInstance } from '../lib/instance-runtime.mjs';
+import { createInstance, scopeCommand, instanceLimits, instanceDirectory, artifactDirectory, loadInstance, inspectInstance, stopInstance, writeInstance, releaseWorkerHome, sweepWorkerHomes } from '../lib/instance-runtime.mjs';
 import { request as hostRequest } from '../extensions/host/index.js';
 import { ownerSkills } from '../lib/skill-resources.mjs';
 import { modelTuning, modelDirs, userModelsDir } from '../lib/model-tuning.mjs';
@@ -590,6 +590,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       }
     }
     p.sandbox.trustedPaths = [REPO, ...p.args.filter((_v, i) => ['-e', '--extension', '--skill'].includes(p.args[i - 1])).map((path) => dirname(resolve(path)))];
+    try { sweepWorkerHomes(instanceDirectory(env)); } catch { /* the next launch tries again */ }
     instance = createInstance({ cwd: p.sandbox.cwd, stateDir: instanceDirectory(env), artifactBase: artifactDirectory(env), limits: p.sandbox.limits });
     runEnv.MINA_INSTANCE_ID = instance.id;
     runEnv.MINA_WORKER_HOME = instance.workerHome;
@@ -667,8 +668,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     if (host?.dir) rmSync(host.dir, { recursive: true, force: true }); // the broker ends the session when this process exits
     if (workerDir) rmSync(workerDir, { recursive: true, force: true });
     if (instance) {
-      try { writeInstance(instance, { status: 'launcher_exited', observedAt: new Date().toISOString(), observation: inspectInstance(instance) }); }
+      let observation;
+      try { observation = inspectInstance(instance); writeInstance(instance, { status: 'launcher_exited', observedAt: new Date().toISOString(), observation }); }
       catch { writeInstance(instance, { status: 'exit_unverified', observedAt: new Date().toISOString() }); }
+      try { releaseWorkerHome(instance, observation); } catch { /* a later launch removes it (sweepWorkerHomes) */ }
     }
     return code;
   };

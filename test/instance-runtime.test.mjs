@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
-import { createInstance, scopeCommand, inspectInstance, stopInstance, instanceLimits, instanceDirectory } from '../lib/instance-runtime.mjs';
+import { createInstance, scopeCommand, inspectInstance, stopInstance, instanceLimits, instanceDirectory, writeInstance, sweepWorkerHomes, releaseWorkerHome } from '../lib/instance-runtime.mjs';
 import { REPO } from '../bin/mina.mjs';
 import { needsSystemd } from './capabilities.mjs';
 import { MACOS } from '../sandbox/sandbox.mjs';
@@ -93,4 +93,47 @@ test('explicit stop verifies its cgroup is empty, including detached descendants
     assert.equal(inspectInstance(instance).alive, false);
     assert.equal(JSON.parse(readFileSync(instance.file)).status, 'stopped');
   } finally { await stopInstance(instance); }
+});
+
+test('a worker home goes when its instance is gone; a live, new, or unverified instance keeps it', () => {
+  const stateDir = join(mkdtempSync(join(tmpdir(), 'mina-homes-')), 'state');
+  const make = (extra = {}) => writeInstance(createInstance({ cwd: stateDir, stateDir }), extra);
+  const hour = 3600_000, now = Date.now();
+  const exited = make({ status: 'launcher_exited' });
+  const stopped = make({ status: 'stopped' });
+  const live = make({ status: 'launcher_exited' });
+  const fresh = make();                                                         // launching, opened now
+  const crashed = make({ openedAt: new Date(now - 2 * hour).toISOString() });   // launching, two hours ago, not alive
+  const unverified = make({ status: 'exit_unverified' });
+  const unknown = make({ status: 'launcher_exited' });                          // the check gives no answer
+  const corrupt = make({ status: 'launcher_exited' });
+  writeFileSync(corrupt.file, '{');                                            // an unreadable receipt is not an orphan
+  utimesSync(corrupt.workerHome, new Date(now - 48 * hour), new Date(now - 48 * hour));
+  const orphanOld = join(stateDir, '00000000-0000-4000-8000-000000000001.home');
+  const orphanNew = join(stateDir, '00000000-0000-4000-8000-000000000002.home');
+  for (const p of [orphanOld, orphanNew]) mkdirSync(p);
+  utimesSync(orphanOld, new Date(now - 48 * hour), new Date(now - 48 * hour));
+  const inspect = (i) => {
+    if (i.id === unverified.id) throw new Error('systemctl failed');
+    if (i.id === unknown.id) return {};
+    return { alive: i.id === live.id };   // fresh: not alive yet, its scope has not started
+  };
+  const removed = sweepWorkerHomes(stateDir, { inspect, now });
+  const gone = [exited, stopped, crashed].map((i) => i.id);
+  assert.deepEqual([...removed].sort(), [...gone, '00000000-0000-4000-8000-000000000001'].sort());
+  for (const i of [exited, stopped, crashed]) assert.equal(existsSync(i.workerHome), false, i.status);
+  for (const i of [live, fresh, unverified, unknown, corrupt]) assert.equal(existsSync(i.workerHome), true, i.status);
+  assert.equal(existsSync(orphanOld), false);
+  assert.equal(existsSync(orphanNew), true);
+  for (const i of [exited, live]) assert.equal(existsSync(i.file), true);   // the receipts stay
+});
+
+test('the launcher removes the worker home at exit only when the instance is not alive', () => {
+  const stateDir = join(mkdtempSync(join(tmpdir(), 'mina-home-exit-')), 'state');
+  const a = createInstance({ cwd: stateDir, stateDir }), b = createInstance({ cwd: stateDir, stateDir });
+  assert.equal(releaseWorkerHome(a, { alive: false }), true);
+  assert.equal(existsSync(a.workerHome), false);
+  assert.equal(releaseWorkerHome(b, { alive: true }), false);
+  assert.equal(releaseWorkerHome(b, undefined), false);
+  assert.equal(existsSync(b.workerHome), true);
 });

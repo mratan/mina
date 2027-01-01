@@ -460,7 +460,7 @@ Every command and file operation of the agent runs in a new, empty sandbox. The 
 - The project folder, with write access. This is the git repository that you are in, else the current folder.
 - The data folders that you add.
 - The system software (`/usr`) and a few files of `/etc`, read-only.
-- A private home folder (`/home/mina`) for this launch of Mina.
+- A private home folder (`/home/mina`) for this launch of Mina. Mina deletes it when the launch ends and no process of the launch is alive. Else the next launch deletes it.
 - An empty `/tmp` of 1 GiB for each command.
 
 Each command gets only a fixed list of environment variables. Commands have no host GPU devices, no session bus, and no display.

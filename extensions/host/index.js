@@ -223,6 +223,8 @@ export default function minaHost(pi, { env = process.env, pollMs = POLL_MS, term
     // broker session never declared mina_host, so the tool stayed inactive while the host section of the prompt offered it.
     const active = pi.getActiveTools?.();
     if (active && !active.includes('mina_host')) pi.setActiveTools([...active, 'mina_host']);
+    // The launcher found the broker on older code and did not restart it (lib/broker-refresh.mjs).
+    if (env.MINA_HOST_STALE) { try { ctx.ui?.notify?.(`mina: ${env.MINA_HOST_STALE}`, 'warning'); } catch { /* no UI */ } }
     await refresh(ctx).catch(() => {});
     await deliver(ctx, event?.reason).catch(() => {});
     if (claim.live && !unavailable && !timer) { timer = setInterval(() => deliver(ctx).catch(() => {}), pollMs); timer.unref?.(); }

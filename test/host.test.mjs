@@ -693,6 +693,10 @@ test('sandbox: only the broker socket folder and the grant enter the outer layer
   assert.deepEqual(hostEnv({ brokerDir: '/b', grantFile: '/g/grant' }, { sandboxed: true, uid: 4242, env }), { MINA_HOST_SOCKET: hp.socket, MINA_HOST_GRANT_FILE: hp.grant });
   assert.deepEqual(hostEnv({ unavailable: 'down' }, { sandboxed: true, env }), { MINA_HOST_UNAVAILABLE: 'down' });
   assert.deepEqual(hostEnv(null, { sandboxed: true, env }), {});
+  assert.deepEqual(hostEnv({ brokerDir: '/b', grantFile: '/g/grant' }, { sandboxed: false, env, brokerNote: 'old broker' }),
+    { MINA_HOST_SOCKET: '/b/sock', MINA_HOST_GRANT_FILE: '/g/grant', MINA_HOST_STALE: 'old broker' });
+  assert.deepEqual(hostEnv({ unavailable: 'down' }, { sandboxed: true, env, brokerNote: 'old broker' }), { MINA_HOST_UNAVAILABLE: 'down' });
+  assert.deepEqual(hostEnv(null, { sandboxed: true, env, brokerNote: 'old broker' }), {});
   assert.equal(readFileSync(new URL('../extensions/host/index.js', import.meta.url), 'utf8').includes('execSync'), false);
 });
 
@@ -948,4 +952,26 @@ test('the host policy folder is never writable for the agent: not in the outer l
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stdout, `${probe} read-only\n${project} writable\n`);
   } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
+test('extension: the note of an old broker that Mina did not restart is shown at session start', async (t) => {
+  delete globalThis[CLAIM];
+  const b = await fakeBroker((req) => (req.op === 'capabilities' ? { ok: true, result: CAPS } : { ok: true, result: { pending: [], acked: [] } }));
+  const pis = [];
+  t.after(async () => { for (const pi of pis) await pi.emit('session_shutdown'); await b.close(); });
+  const notes = [];
+  const ctx = { cwd: mkdtempSync(join(tmpdir(), 'mina-proj-')), ui: { notify: (text, level) => notes.push([text, level]) } };
+  const pi = fakePi();
+  pis.push(pi);
+  minaHost(pi, { env: { MINA_HOST_SOCKET: b.socket, MINA_HOST_GRANT_FILE: b.grantFile, MINA_HOST_STALE: 'The host broker runs older code.' }, pollMs: 60_000 });
+  await pi.emit('session_start', {}, ctx);
+  assert.deepEqual(notes, [['mina: The host broker runs older code.', 'warning']]);
+  await pi.emit('session_shutdown');
+  pis.length = 0;
+  delete globalThis[CLAIM];
+  const quiet = fakePi(), none = [];
+  pis.push(quiet);
+  minaHost(quiet, { env: { MINA_HOST_SOCKET: b.socket, MINA_HOST_GRANT_FILE: b.grantFile }, pollMs: 60_000 });
+  await quiet.emit('session_start', {}, { ...ctx, ui: { notify: (text) => none.push(text) } });
+  assert.deepEqual(none, []);
 });

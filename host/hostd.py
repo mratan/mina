@@ -2275,7 +2275,7 @@ def handle(req, pid, uid):
         op = action
     if op == 'ping':
         return {'broker': VERSION, 'pid': os.getpid(), 'confirmation_protocol': PROTOCOL, 'mutation_protocol': MUTATION_OP,
-                'policy_protocol': POLICY_PROTOCOL}
+                'policy_protocol': POLICY_PROTOCOL, 'dir': HERE, 'code': CODE, 'started_at': STARTED_AT, 'busy': busy()}
     if op == 'session_open':
         return op_session_open(req, pid)
     if op not in OPS:
@@ -2328,7 +2328,16 @@ class Handler(socketserver.StreamRequestHandler):
         _request.project = None
         try:
             req = json.loads(line)
-            out = {'ok': True, 'result': handle(req, pid, uid)}
+            mark = counted(req)
+            if mark:
+                with _inflight_lock:
+                    _inflight['n'] += 1
+            try:
+                out = {'ok': True, 'result': handle(req, pid, uid)}
+            finally:
+                if mark:
+                    with _inflight_lock:
+                        _inflight['n'] -= 1
         except Refusal as e:
             out = {'ok': False, 'error': {'code': e.code, 'message': e.message, **e.detail}}
         except Exception as e:
@@ -2342,6 +2351,56 @@ class Handler(socketserver.StreamRequestHandler):
             pass
         audit(rec)
         self.wfile.write((json.dumps(out, default=str) + '\n').encode())
+
+
+# --- the code and the memory of this broker (ping) ---------------------------------------------------------------------
+# A source update does not reload a running broker. The launcher compares CODE with the files on disk. It restarts an
+# old broker itself only when busy() is all zero: what only the memory of the broker holds, and a restart would drop.
+
+def code_identity():
+    """The modules of this folder that the broker loaded: file name -> SHA-256, and one digest over them (the lines
+    "<name> <sha256>" in name order). The push gate, lockrun and the tests are separate programs, not loaded here."""
+    files = {}
+    for m in list(sys.modules.values()):
+        f = getattr(m, '__file__', None)
+        if f and f.endswith('.py') and os.path.dirname(os.path.abspath(f)) == HERE:
+            with open(f, 'rb') as fh:
+                files[os.path.basename(f)] = hashlib.sha256(fh.read()).hexdigest()
+    return {'files': files, 'digest': hashlib.sha256(''.join(f'{n} {files[n]}\n' for n in sorted(files)).encode()).hexdigest()}
+
+
+CODE, STARTED_AT = None, None
+_inflight = {'n': 0}
+_inflight_lock = threading.Lock()
+
+
+def counted(req):
+    """A request that a restart would interrupt with an effect: a mutation or a session opening, not an observation."""
+    if not isinstance(req, dict):
+        return False
+    op = req.get('action') if req.get('op') in (MUTATION_OP, 'mutate_v1') else req.get('op')
+    return op in MUTATIONS or op == 'session_open'
+
+
+def busy():
+    """What a restart would drop: reservations (the kernel releases their locks), open approval requests, mutations in
+    progress, and live sessions whose project has an admission budget (a new broker blocks their budgeted launches)."""
+    with state_lock:
+        held = len(reservations)
+    with confirmations.lock:
+        confirmations.prune()
+        approvals = len(confirmations.pending)
+    with _inflight_lock:
+        requests = _inflight['n']
+    budgeted = 0
+    for s in (hostlib.read_json(SESSIONS, {}) or {}).values():
+        try:
+            cfg = project_config(s['project']) or {} if hostlib.alive(s['launcher']) else {}
+        except Exception:   # an unreadable policy: count the session, a restart is then not automatic
+            cfg = {'instance_budget': True}
+        if 'instance_budget' in cfg or any('instance_budget' in (w or {}) for w in (cfg.get('workloads') or {}).values()):
+            budgeted += 1
+    return {'reservations': held, 'approvals': approvals, 'requests': requests, 'budget_sessions': budgeted}
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -2363,6 +2422,8 @@ def serve():
     for rid, r in (hostlib.read_json(os.path.join(STATE, 'reservations.json'), {}) or {}).items():
         audit({'op': 'release', 'reservation': rid, 'project': r.get('project'), 'why': 'broker restarted: lock released by the kernel'})
     hostlib.write_json(os.path.join(STATE, 'reservations.json'), {})
+    global CODE, STARTED_AT
+    CODE, STARTED_AT = code_identity(), iso()
     srv = Server(SOCKET, Handler)
     os.chmod(SOCKET, 0o600)
     threading.Thread(target=loop, daemon=True).start()

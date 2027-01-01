@@ -36,6 +36,7 @@ import { unlinkGitObjects, formatUnlinkReport } from '../sandbox/git-objects.mjs
 import { helperProblem, launchInstance } from '../sandbox/macos/launch.mjs';
 import { createInstance, scopeCommand, instanceLimits, instanceDirectory, artifactDirectory, loadInstance, inspectInstance, stopInstance, writeInstance, releaseWorkerHome, sweepWorkerHomes } from '../lib/instance-runtime.mjs';
 import { request as hostRequest } from '../extensions/host/index.js';
+import { refreshBroker } from '../lib/broker-refresh.mjs';
 import { ownerSkills } from '../lib/skill-resources.mjs';
 import { modelTuning, modelDirs, userModelsDir } from '../lib/model-tuning.mjs';
 import { homedir } from 'node:os';
@@ -494,13 +495,14 @@ async function offerSetup(env) {
 }
 
 // What the Pi process is told about the host session.
-export function hostEnv(host, { sandboxed, uid = process.getuid(), env = process.env } = {}) {
+export function hostEnv(host, { sandboxed, uid = process.getuid(), env = process.env, brokerNote = null } = {}) {
   if (!host) return {};
   if (host.unavailable) return { MINA_HOST_UNAVAILABLE: host.unavailable };
   const hp = sandbox.hostPaths({ uid, env });
   // macOS has no bind mounts: Pi uses the real paths, also in the sandbox.
-  return sandboxed && !sandbox.MACOS ? { MINA_HOST_SOCKET: hp.socket, MINA_HOST_GRANT_FILE: hp.grant }
-    : { MINA_HOST_SOCKET: join(host.brokerDir, 'sock'), MINA_HOST_GRANT_FILE: host.grantFile };
+  // brokerNote: the broker runs older code, and Mina did not restart it (lib/broker-refresh.mjs). The session shows it.
+  return { ...(sandboxed && !sandbox.MACOS ? { MINA_HOST_SOCKET: hp.socket, MINA_HOST_GRANT_FILE: hp.grant }
+    : { MINA_HOST_SOCKET: join(host.brokerDir, 'sock'), MINA_HOST_GRANT_FILE: host.grantFile }), ...(brokerNote ? { MINA_HOST_STALE: brokerNote } : {}) };
 }
 
 // `mina host ...`: the owner's terminal commands for the host policy. One implementation (host/policy.py) with the
@@ -660,12 +662,19 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
   const interactive = !p.passthrough && !p.dryRun && interactiveStart(argv, env);
   if (shouldOfferSetup(interactive, env)) await offerSetup(env);
+  // A broker on older code than this Mina: restarted when idle, else a question or a note for the session.
+  let brokerNote = null;
+  const brokerSocket = join(sandbox.hostPaths({ uid: process.getuid(), env }).brokerDir, 'sock');
+  if (!p.passthrough && !p.dryRun && env.MINA_HOST !== '0' && existsSync(brokerSocket)) {
+    brokerNote = await refreshBroker({ socket: brokerSocket, hostDir: join(REPO, 'host'), interactive, question }).catch(() => null);
+    if (brokerNote) process.stderr.write(`mina: ${brokerNote}\n`);
+  }
   let host = p.passthrough || p.dryRun ? null : await openHostSession(p.sandbox?.project ?? sandbox.projectRoot(env.MINA_CWD || process.cwd()), env, { instance: instance?.id ?? null });
   if (shouldAskAccess(host, interactive) && await askAccess(host, env) === 'none') {
     rmSync(host.dir, { recursive: true, force: true });
     host = null;
   }
-  Object.assign(runEnv, hostEnv(host, { sandboxed: !!p.sandbox, env }));
+  Object.assign(runEnv, hostEnv(host, { sandboxed: !!p.sandbox, env, brokerNote }));
   let outer = null, nesting = null;
   if (p.sandbox) {
     const problem = sandbox.projectProblem(p.sandbox.project);

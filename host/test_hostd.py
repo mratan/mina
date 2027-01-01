@@ -1668,6 +1668,63 @@ for line in sys.stdin:
 
 
 @unittest.skipUnless(SERVICES, NEEDS_SYSTEMD)
+class BrokerIdentityTest(unittest.TestCase):
+    """ping: the code the broker loaded, and what only its memory holds (the launcher restarts an idle broker on old code)."""
+
+    def setUp(self):
+        self.b = b = Broker()
+        self.addCleanup(b.cleanup)
+        gpu = {'locks': [{'path': f'{b.locks}/GPU_I.lock'}]}
+        classes = {'observe': 'allow', 'reserve': 'allow', 'workload': 'allow', 'monitor': 'ask'}
+        self.other = os.path.join(b.tmp, 'budgeted')
+        os.makedirs(self.other)
+        hostlib.write_json(b.env['MINA_HOST_CONFIG'], {'version': 1, 'resources': {'GPU': gpu}, 'projects': {
+            b.project: {'classes': classes, 'monitor_paths': [b.tmp]},
+            self.other: {'classes': classes, 'instance_budget': {'max_admissions': 3}}}})
+        b.start()
+        self.grant = b.open_session()
+
+    def ping(self):
+        out = self.b.raw({'op': 'ping'})
+        self.assertTrue(out['ok'], out)
+        return out['result']
+
+    def test_ping_names_the_loaded_code_and_its_digest(self):
+        r = self.ping()
+        self.assertEqual(r['dir'], HERE)
+        files = r['code']['files']
+        self.assertIn('hostd.py', files)
+        self.assertIn('policy.py', files)
+        self.assertNotIn('test_hostd.py', files)
+        self.assertNotIn('git-push-gate.py', files)   # a separate program, started fresh for each push
+        for name, sha in files.items():
+            with open(os.path.join(HERE, name), 'rb') as f:
+                self.assertEqual(sha, hashlib.sha256(f.read()).hexdigest(), name)
+        digest = hashlib.sha256(''.join(f'{n} {files[n]}\n' for n in sorted(files)).encode()).hexdigest()
+        self.assertEqual(r['code']['digest'], digest)
+        self.assertRegex(r['started_at'], r'^\d{4}-\d\d-\d\dT')
+
+    def test_only_mutations_and_session_openings_count_as_requests_in_flight(self):
+        for req in ({'op': 'ping'}, {'op': 'capabilities'}, {'op': 'alarms', 'ack': ['x']}, {'op': 'workload_status'}, [], 'x'):
+            self.assertFalse(hostd.counted(req), req)
+        for req in ({'op': 'session_open'}, {'op': 'reserve'}, {'op': 'workload_run'},
+                    {'op': hostd.MUTATION_OP, 'action': 'workload_run', 'args': {}}, {'op': 'policy_propose'}):
+            self.assertTrue(hostd.counted(req), req)
+        self.assertFalse(hostd.counted({'op': hostd.MUTATION_OP, 'action': 'workload_status', 'args': {}}))
+
+    def test_busy_counts_what_a_restart_would_drop(self):
+        self.assertEqual(self.ping()['busy'], {'reservations': 0, 'approvals': 0, 'requests': 0, 'budget_sessions': 0})
+        res = self.b.raw({'op': 'reserve', 'grant': self.grant, 'resources': ['GPU'], 'ttl_s': 60})
+        self.assertTrue(res['ok'], res)
+        ask = self.b.raw({'op': 'monitor_add', 'grant': self.grant, 'path': self.b.tmp, 'pattern': 'x', 'ttl_s': 60})
+        self.assertEqual(ask['error']['code'], 'REQUIRES_AUTHORIZATION', ask)
+        gone = self.b.raw({'op': 'session_open', 'project': self.other})   # its launcher (a child process) has exited
+        self.assertTrue(gone['ok'], gone)
+        self.assertEqual(self.ping()['busy']['budget_sessions'], 0)
+        self.b.open_session(self.other)   # a live session (this test is its launcher) whose project has a budget
+        self.assertEqual(self.ping()['busy'], {'reservations': 1, 'approvals': 1, 'requests': 0, 'budget_sessions': 1})
+
+
 class MachineResourceTest(unittest.TestCase):
     """Machine-level resources: one lock protocol for every project on this machine. Temporary lock files only."""
 

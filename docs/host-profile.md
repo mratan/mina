@@ -631,8 +631,36 @@ The `observe` class keeps an older behavior: `ask` permits observation without a
 ### Updates of the broker and the client
 
 A new client refuses mutations against an old broker. A source update does not reload a running broker or a running Mina.
-Restart them only at a safe point. A broker restart releases reservation locks.
-Before a restart, make sure that no workload, monitor, or restoration duty depends on the broker.
+Restart a running Mina only at a safe point.
+
+At each start, the launcher compares the code of the running broker with the files in its own `host/` folder.
+This includes a start with `-c` or `--continue`. The broker gives these items in its `ping` reply:
+
+- `code`: the SHA-256 of each module that the broker loaded, and one digest over them. The push gate is not in the list. Each push starts it as a new program.
+- `dir`: the folder of these modules.
+- `started_at`: the time when the broker started.
+- `busy`: the counts of the items in the memory of the broker. A restart drops these items.
+
+| Count | Items | Effect of a restart |
+|---|---|---|
+| `reservations` | Reservations | The kernel releases their locks. |
+| `approvals` | Open approval requests | The requests become invalid. The agent asks again. |
+| `requests` | Mutations and session openings in progress | The restart interrupts them. |
+| `budget_sessions` | Live sessions whose project has an `instance_budget` | Their budgeted launches stop. See "After a broker restart". |
+
+Running workloads, monitors, and alarms are not in `busy`. Their state is in files, and the new broker continues them.
+
+When the broker runs older code, the launcher does one of these things:
+
+1. All counts are zero, and the broker runs in the systemd user unit `mina-hostd`. The launcher restarts the unit. Then it waits until the broker gives the new code.
+2. A count is not zero, or the broker is older than the code check. In a terminal, the launcher shows what a restart drops. Then it asks you. The default answer is no.
+3. In other conditions, the launcher does not restart the broker. It writes a note in the terminal. The session also shows the note at its start.
+
+The launcher does not restart a broker outside the unit, a broker on macOS, or a broker that runs from a different checkout.
+The note of a broker from a different checkout gives the folder of that broker.
+The launcher does not examine the broker with `--dry-run`, with a Pi subcommand, or with `MINA_HOST=0`.
+
+To restart the broker yourself, first make sure that the items in the table do not apply. Then run `systemctl --user restart mina-hostd`.
 
 ## Admission budgets
 
@@ -1074,6 +1102,7 @@ The command of a parameterized workload runs as `sandbox-exec -p PROFILE -D NAME
   - Waits: a queued workload runs after the release, keeps the turnstile, raises no false end alarm, and can be stopped. The end of `queue_s` releases every lock.
   - Shared locks: two builds overlap, a measurement waits for both, a new build cannot pass the measurement, and mixed modes become exclusive.
   - Workloads: completion, a conflict that runs nothing, a leader exit with a surviving child, a stop, the systemd deadline, an interrupted launch, and a broker restart during a run.
+  - The `ping` reply: the loaded modules and their digest, and each `busy` count.
   - Monitors: alarms across sessions, log matching, TTL expiry, and the path allowlist.
   - The audit log never contains grants.
 - `python3 host/test_policy.py` covers the host policy and proposals. It uses temporary policy files and fixture GPUs:
@@ -1092,6 +1121,7 @@ The command of a parameterized workload runs as `sandbox-exec -p PROFILE -D NAME
   A test with a real sandbox shows that the agent cannot write `~/.config/mina`.
 - On macOS, `node --test test/macos-host-session.test.mjs` runs the host session end to end: a real broker, and the Pi of a real instance that calls `mina_host`.
   The instance is a launchd job under the outer profile. A command of the agent cannot reach the broker.
+- `node --test test/broker-refresh.test.mjs` covers the code check at the start. A real broker runs from a copy of `host/`. The tests change and remove its modules, and examine each decision, the question, and the restart.
 - `node --test test/host-policy-cli.test.mjs` covers the `mina host` commands: exit codes, `apply`, `--dry-run`, the refusal without a terminal, `discover` with fixtures, and `edit`.
 
 ## Limits
